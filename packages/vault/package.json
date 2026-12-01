@@ -1,5 +1,5 @@
 {
-  "name": "@chatbot/model",
+  "name": "@chatbot/vault",
   "version": "0.1.0",
   "private": true,
   "main": "./dist/index.js",
@@ -13,9 +13,9 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --root ../.. --project packages packages/model"
+    "test": "vitest run --root ../.. --project packages packages/vault"
   },
   "dependencies": {
-    "zod": "^3.23.8"
+    "@chatbot/model": "workspace:*"
   }
 }
