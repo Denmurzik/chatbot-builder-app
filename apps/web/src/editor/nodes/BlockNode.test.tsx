@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ru } from '@/i18n/ru';
 import { EditorActionsContext, type EditorActions } from '../actions';
 import type { BlockNode as BlockNodeType } from '../convert';
-import { BlockNode } from './BlockNode';
+import { BlockNode, SHAPE_RADIUS_CLASSES, nodeShapeOf } from './BlockNode';
 
 // В jsdom у React Flow нет DOM-узла вьюпорта, и NodeToolbar ничего не рисует (портал в него),
 // поэтому подменяем его обычной обёрткой: проверяем кнопки, а не позиционирование
@@ -139,6 +139,28 @@ describe('BlockNode', () => {
     expect(actions.addFromOutput).toHaveBeenCalledWith('opt_1', 'Отмена');
   });
 
+  it('перетаскивание «+» выхода передаёт mousedown на ручку и не вызывает повторный click', () => {
+    const { container, actions } = renderBlockNode('opt_2', {
+      type: 'TEXT_MESSAGE',
+      title: 'Привет',
+      text: 'Текст',
+    });
+
+    const sourceHandle = container.querySelector('.react-flow__handle.source')!;
+    const handleMouseDown = vi.fn();
+    sourceHandle.addEventListener('mousedown', handleMouseDown);
+
+    const addButton = screen.getByRole('button', { name: ru.editor.addNextBlock });
+    fireEvent.mouseDown(addButton, { button: 0, clientX: 100, clientY: 100 });
+    expect(handleMouseDown).toHaveBeenCalledTimes(1);
+
+    // Сдвиг > 4px подавляет click при отпускании
+    fireEvent.mouseMove(window, { clientX: 160, clientY: 120 });
+    fireEvent.mouseUp(window, { clientX: 160, clientY: 120 });
+    fireEvent.click(addButton);
+    expect(actions.addFromOutput).not.toHaveBeenCalled();
+  });
+
   it('«+» скрыт у подключённого выхода и виден у свободного', () => {
     const data = {
       type: 'CONDITION',
@@ -152,12 +174,12 @@ describe('BlockNode', () => {
     expect(screen.getAllByRole('button', { name: ru.editor.addNextBlock })).toHaveLength(1);
   });
 
-  it('у HTTP-запроса (двойная рамка) ручки выходов лежат внутри блока без лишнего отступа', () => {
+  it('у HTTP-запроса одиночная рамка, пилюля метода и моноширинный URL', () => {
     const { container } = renderBlockNode('h1', {
       type: 'HTTP_REQUEST',
       title: 'API',
-      method: 'GET',
-      url: 'https://example.com',
+      method: 'POST',
+      url: 'https://example.com/api/v1/slots',
       headers: [],
       body: '',
       variableName: 'res',
@@ -169,10 +191,31 @@ describe('BlockNode', () => {
       suspendText: null,
       responseMappings: [],
     });
-    const shape = container.querySelector('[data-block-shape="integration"]')!;
-    // Ручки — потомки самого блока (внешней рамки), без промежуточной обёртки с рамкой
+    const shape = container.querySelector<HTMLElement>('[data-block-shape="integration"]')!;
+    // Одиночная рамка без border-2 и без inset-двойной рамки
+    expect(shape.className).toContain('border');
+    expect(shape.className).not.toContain('border-2');
+    expect(shape.className).not.toContain('shadow-[inset_');
+    expect(shape.style.borderTopWidth).toBe('3px');
+    // Ручки — потомки самого блока, без промежуточной обёртки с рамкой
     expect(shape.querySelectorAll('.react-flow__handle.source').length).toBeGreaterThan(0);
     expect(shape.querySelector(':scope > div.rounded-md.border')).toBeNull();
+
+    const badge = screen.getByTestId('http-method-badge');
+    expect(badge.textContent).toBe('POST');
+    expect(badge.className).toContain('sky');
+    const urlEl = screen.getByText('https://example.com/api/v1/slots');
+    expect(urlEl.className).toContain('font-mono');
+  });
+
+  it('выделенный блок получает цветное свечение по цвету категории', () => {
+    const { container } = renderBlockNode(
+      'msg_sel',
+      { type: 'TEXT_MESSAGE', title: 'Привет', text: 'Текст' },
+      { selected: true },
+    );
+    const card = container.querySelector<HTMLElement>('[data-block-shape="talk"]')!;
+    expect(card.style.boxShadow).toContain('0 0 0 1px');
   });
 
   it('меню выделенного блока вызывает «Дублировать» и «Удалить»', () => {
@@ -227,5 +270,14 @@ describe('BlockNode', () => {
       responseMappings: [],
     });
     expect(http.querySelector('[data-block-shape="integration"]')).toBeTruthy();
+  });
+
+  it('подбирает скругление подсветки превью по точной форме каждого типа блока', () => {
+    expect(SHAPE_RADIUS_CLASSES[nodeShapeOf('ENTRY_POINT')]).toBe('rounded-l-[48px] rounded-r-lg');
+    expect(SHAPE_RADIUS_CLASSES[nodeShapeOf('EXIT_POINT')]).toBe('rounded-r-[32px] rounded-l-lg');
+    expect(SHAPE_RADIUS_CLASSES[nodeShapeOf('TEXT_MESSAGE')]).toBe('rounded-2xl');
+    expect(SHAPE_RADIUS_CLASSES[nodeShapeOf('CONDITION')]).toBe('rounded-lg');
+    expect(SHAPE_RADIUS_CLASSES[nodeShapeOf('ASSIGNMENT')]).toBe('rounded-md');
+    expect(SHAPE_RADIUS_CLASSES[nodeShapeOf('HTTP_REQUEST')]).toBe('rounded-lg');
   });
 });

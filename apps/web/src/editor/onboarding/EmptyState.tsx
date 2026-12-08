@@ -1,4 +1,5 @@
 import { ViewportPortal } from '@xyflow/react';
+import { Glass } from 'glisse';
 import { Plus } from 'lucide-react';
 import { ru } from '@/i18n/ru';
 import { Button } from '@/components/ui/button';
@@ -19,7 +20,7 @@ export function FirstStepCard({
       <button
         type="button"
         onClick={onClick}
-        className="pointer-events-auto nodrag nopan absolute flex w-64 flex-col items-start gap-1 rounded-lg border-2 border-dashed bg-card/60 px-4 py-3 text-left text-muted-foreground transition-colors hover:border-primary hover:bg-accent hover:text-accent-foreground"
+        className="pointer-events-auto nodrag nopan absolute flex w-64 flex-col items-start gap-1 rounded-xl border-2 border-dashed bg-card/85 px-4 py-3 text-left text-muted-foreground shadow-xs transition-colors hover:border-primary hover:bg-card hover:text-accent-foreground"
         style={{
           transform: `translate(${entry.position.x + (entry.measured?.width ?? 280) + NODE_GAP}px, ${entry.position.y}px)`,
         }}
@@ -37,20 +38,22 @@ export function FirstStepCard({
 // Оверлей «С чего начнём?» при первом открытии проекта с пустым сценарием
 export function WelcomeOverlay({ onChoose }: { onChoose: (template: ScenarioTemplate) => void }) {
   return (
-    <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/70 p-6 backdrop-blur-[1px]">
-      <div
+    <div className="absolute inset-0 z-10 flex items-center justify-center bg-background/35 p-4 sm:p-6">
+      <Glass
+        variant="regular"
         role="region"
         aria-label={ru.editor.onboarding.welcomeTitle}
-        className="w-full max-w-md rounded-xl border bg-card p-6 shadow-lg"
+        className="max-h-[85dvh] w-full max-w-2xl overflow-y-auto p-6"
+        style={{ borderRadius: 24 }}
       >
         <h2 className="mb-4 text-lg font-semibold">{ru.editor.onboarding.welcomeTitle}</h2>
-        <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {TEMPLATES.map((template) => (
             <Button
               key={template.id}
               type="button"
               variant="outline"
-              className="h-auto flex-col items-start gap-0.5 px-4 py-3 text-left whitespace-normal"
+              className="h-auto flex-col items-start gap-1 rounded-xl bg-card/80 px-4 py-3.5 text-left whitespace-normal hover:bg-card"
               onClick={() => onChoose(template)}
             >
               <span className="text-left text-sm font-medium">{template.title}</span>
@@ -60,7 +63,7 @@ export function WelcomeOverlay({ onChoose }: { onChoose: (template: ScenarioTemp
             </Button>
           ))}
         </div>
-      </div>
+      </Glass>
     </div>
   );
 }

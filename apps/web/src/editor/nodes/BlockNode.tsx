@@ -1,11 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Handle,
   NodeToolbar,
   Position,
   useNodeConnections,
+  useStore,
   useUpdateNodeInternals,
   type NodeProps,
+  type ReactFlowState,
 } from '@xyflow/react';
 import { Copy, MessageCircle, MoreHorizontal, Pencil, Plus, Settings2, Trash2 } from 'lucide-react';
 import type { BlockType } from '@chatbot/model';
@@ -24,18 +26,39 @@ import { outputLabel } from '../output-label';
 import { blockPreview } from '../preview';
 import { useHoverDelay } from '../useHoverDelay';
 import { dataIssues } from '../validate';
+import { useServerBlockIssues } from '../ValidationPanel';
 import { safeOutputs, type BlockNode as BlockNodeType } from '../convert';
 
-type Shape = 'start' | 'finish' | 'talk' | 'branch' | 'compact' | 'integration';
+export type BlockShape = 'start' | 'finish' | 'talk' | 'branch' | 'compact' | 'integration';
 
 // Форма блока по категории: развилки — «ромбовидная» плашка, присваивание — компактная карточка
-function shapeOf(type: BlockType): Shape {
+export function nodeShapeOf(type: BlockType): BlockShape {
   const { category } = BLOCK_META[type];
   if (category === 'logic') return type === 'ASSIGNMENT' ? 'compact' : 'branch';
   return category;
 }
 
-// Один выход: подпись, ручка справа и «+» у неподключённого выхода
+// Скругление внешнего контура блока (используется и для подсветки превью по форме узла).
+// Явный радиус пилюли (48px / 32px) вместо `full` (calc(infinity * 1px)), чтобы CSS не сжимал
+// противоположные скруглённые углы до 0px по правилу пропорционального уменьшения радиусов.
+export const SHAPE_RADIUS_CLASSES: Record<BlockShape, string> = {
+  start: 'rounded-l-[48px] rounded-r-lg',
+  finish: 'rounded-r-[32px] rounded-l-lg',
+  talk: 'rounded-2xl',
+  branch: 'rounded-lg',
+  compact: 'rounded-md',
+  integration: 'rounded-lg',
+};
+
+const selectSelectedCount = (state: ReactFlowState) => {
+  let count = 0;
+  for (const node of state.nodes) {
+    if (node.selected) count += 1;
+  }
+  return count;
+};
+
+// Один выход: подпись, ручка справа и «+» у неподключённого выхода (можно кликнуть или потянуть)
 function OutputRow({
   nodeId,
   type,
@@ -49,6 +72,59 @@ function OutputRow({
 }) {
   const { addFromOutput } = useEditorActions();
   const connections = useNodeConnections({ id: nodeId, handleType: 'source', handleId: output });
+  const handleRef = useRef<HTMLDivElement>(null);
+  const suppressClickRef = useRef(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupDragRef.current?.(), []);
+
+  function handlePlusMouseDown(event: React.MouseEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || !handleRef.current) return;
+    event.preventDefault();
+    cleanupDragRef.current?.();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let dragged = false;
+    suppressClickRef.current = false;
+
+    const onMove = (moveEvent: MouseEvent) => {
+      if (!dragged && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) > 4) {
+        dragged = true;
+        suppressClickRef.current = true;
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      cleanupDragRef.current = null;
+    };
+    const onUp = () => {
+      cleanup();
+      if (dragged) {
+        // Сбрасываем флаг сразу после возможного синхронного click
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+    };
+
+    cleanupDragRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp, { once: true });
+
+    // Передаём старт перетаскивания на реальную ручку выхода, чтобы React Flow потянул живую связь
+    handleRef.current.dispatchEvent(
+      new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        clientX: event.clientX,
+        clientY: event.clientY,
+      }),
+    );
+  }
+
   return (
     <div
       className={cn(
@@ -60,6 +136,7 @@ function OutputRow({
     >
       {outputLabel(type, output)}
       <Handle
+        ref={handleRef}
         id={output}
         type="source"
         position={Position.Right}
@@ -72,11 +149,18 @@ function OutputRow({
           <button
             type="button"
             aria-label={ru.editor.addNextBlock}
-            title={ru.editor.addNextBlock}
-            className="nodrag nopan pointer-events-auto flex size-5 items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
-            onClick={() => addFromOutput(nodeId, output)}
+            title={ru.editor.addNextBlockHint}
+            className="nodrag nopan pointer-events-auto flex size-6 touch-manipulation cursor-grab items-center justify-center rounded-md border bg-card text-muted-foreground transition-colors hover:border-[var(--brand)] hover:bg-accent hover:text-accent-foreground active:cursor-grabbing sm:size-5"
+            onMouseDown={handlePlusMouseDown}
+            onClick={() => {
+              if (suppressClickRef.current) {
+                suppressClickRef.current = false;
+                return;
+              }
+              addFromOutput(nodeId, output);
+            }}
           >
-            <Plus className="size-3" />
+            <Plus className="size-3.5 sm:size-3" />
           </button>
         </div>
       )}
@@ -129,21 +213,38 @@ function NodeMenu({
   );
 }
 
-const SHAPE_CLASSES: Record<Shape, string> = {
+const SHAPE_CLASSES: Record<BlockShape, string> = {
   // Точка входа: скруглена слева, как «начало» потока
-  start: 'min-w-44 max-w-56 rounded-l-full rounded-r-lg border bg-card pl-2',
+  start: `min-w-44 max-w-56 ${SHAPE_RADIUS_CLASSES.start} border bg-card`,
   // Точка выхода: скруглена справа, как «конец» потока
-  finish: 'min-w-44 max-w-56 rounded-r-full rounded-l-lg border bg-card pr-2',
+  finish: `min-w-44 max-w-56 ${SHAPE_RADIUS_CLASSES.finish} border bg-card`,
   // Реплика: крупное скругление 16 px (узнаётся по значку-реплике в углу, выступов за контур нет)
-  talk: 'min-w-48 max-w-64 rounded-2xl border bg-card',
+  talk: `min-w-48 max-w-64 ${SHAPE_RADIUS_CLASSES.talk} border bg-card`,
   // Развилка: прямоугольное тело, ромб — значок
-  branch: 'min-w-48 max-w-64 rounded-lg border bg-card',
+  branch: `min-w-48 max-w-64 ${SHAPE_RADIUS_CLASSES.branch} border bg-card`,
   // Присваивание: компактная карточка
-  compact: 'min-w-40 max-w-56 rounded-md border bg-card',
-  // Интеграция: двойная рамка — внутренняя линия рисуется inset-тенью, поэтому ручки и «+»
-  // остаются на внешней границе блока
-  integration:
-    'min-w-48 max-w-64 rounded-lg border-2 bg-card shadow-[inset_0_0_0_3px_var(--card),inset_0_0_0_4px_var(--border)]',
+  compact: `min-w-40 max-w-56 ${SHAPE_RADIUS_CLASSES.compact} border bg-card`,
+  // Интеграция: аккуратная одиночная рамка, метод и URL выделены в теле карточки
+  integration: `min-w-48 max-w-64 ${SHAPE_RADIUS_CLASSES.integration} border bg-card`,
+};
+
+// Скругление шапки под форму узла, чтобы тонкая подложка не вылезала за рамку
+const HEADER_SHAPE_CLASSES: Record<BlockShape, string> = {
+  start: 'rounded-tl-[47px] rounded-tr-[7px] pl-5',
+  finish: 'rounded-r-[31px] rounded-l-[7px] pr-5',
+  talk: 'rounded-t-[15px]',
+  branch: 'rounded-t-[7px]',
+  compact: 'rounded-t-[5px]',
+  integration: 'rounded-t-[7px]',
+};
+
+// Цвета пилюли HTTP-метода для читаемого контраста в светлой и тёмной темах
+const HTTP_METHOD_CLASSES: Record<string, string> = {
+  GET: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  POST: 'border-sky-500/30 bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  PUT: 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  PATCH: 'border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  DELETE: 'border-rose-500/30 bg-rose-500/15 text-rose-700 dark:text-rose-300',
 };
 
 // Значок блока: у развилок — ромб, у остальных — скруглённый квадрат (у начала и конца — круг)
@@ -152,7 +253,7 @@ function BlockIcon({
   color,
   children,
 }: {
-  shape: Shape;
+  shape: BlockShape;
   color: string;
   children: ReactNode;
 }) {
@@ -184,24 +285,40 @@ function BlockIcon({
 
 export function BlockNode({ id, data, selected }: NodeProps<BlockNodeType>) {
   const updateNodeInternals = useUpdateNodeInternals();
+  const selectedCount = useStore(selectSelectedCount);
   const { hovered, handlers } = useHoverDelay(150);
   const [menuOpen, setMenuOpen] = useState(false);
   const meta = BLOCK_META[data.type];
   const Icon = meta.icon;
-  const shape = shapeOf(data.type);
+  const shape = nodeShapeOf(data.type);
   const outputs = safeOutputs(data);
   const preview = blockPreview(data);
   const outputsKey = JSON.stringify(outputs);
-  const issues = dataIssues(data);
+  const localIssues = dataIssues(data);
+  const serverIssues = useServerBlockIssues(id);
+  const issues = serverIssues.length > 0 ? [...localIssues, ...serverIssues] : localIssues;
 
   // После смены набора ручек React Flow нужно пересчитать их положение
   useEffect(() => {
     updateNodeInternals(id);
   }, [id, outputsKey, updateNodeInternals]);
 
+  const httpData =
+    data.type === 'HTTP_REQUEST' ? (data as Record<string, unknown>) : null;
+  const httpMethod =
+    httpData && typeof httpData.method === 'string' ? httpData.method.trim().toUpperCase() : '';
+  const httpUrl = httpData && typeof httpData.url === 'string' ? httpData.url.trim() : '';
+
   const content = (
     <>
-      <div className={cn('flex items-center gap-2 px-3', shape === 'compact' ? 'py-1.5' : 'py-2')}>
+      <div
+        className={cn(
+          'flex items-center gap-2 px-3',
+          shape === 'compact' ? 'py-1.5' : 'py-2',
+          HEADER_SHAPE_CLASSES[shape],
+        )}
+        style={{ backgroundColor: `color-mix(in oklab, ${meta.color} 9%, transparent)` }}
+      >
         <BlockIcon shape={shape} color={meta.color}>
           <Icon className={shape === 'compact' ? 'size-3' : 'size-4'} />
         </BlockIcon>
@@ -217,15 +334,38 @@ export function BlockNode({ id, data, selected }: NodeProps<BlockNodeType>) {
           />
         )}
       </div>
-      {preview && (
-        <div
-          className={cn(
-            'line-clamp-2 px-3 pb-2 text-xs break-words text-muted-foreground',
-            shape === 'compact' && 'font-mono',
-          )}
-        >
-          {preview}
-        </div>
+      {data.type === 'HTTP_REQUEST' ? (
+        (httpMethod || httpUrl) && (
+          <div className="flex items-start gap-1.5 px-3 py-2 text-xs">
+            {httpMethod && (
+              <span
+                data-testid="http-method-badge"
+                className={cn(
+                  'shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold tracking-wide',
+                  HTTP_METHOD_CLASSES[httpMethod] ?? 'border-border bg-muted text-muted-foreground',
+                )}
+              >
+                {httpMethod}
+              </span>
+            )}
+            {httpUrl && (
+              <span className="line-clamp-2 min-w-0 flex-1 font-mono break-all text-muted-foreground">
+                {httpUrl}
+              </span>
+            )}
+          </div>
+        )
+      ) : (
+        preview && (
+          <div
+            className={cn(
+              'line-clamp-2 px-3 py-2 text-xs break-words text-muted-foreground',
+              shape === 'compact' && 'font-mono',
+            )}
+          >
+            {preview}
+          </div>
+        )
       )}
       {outputs.length > 0 && (
         <div className="flex flex-col border-t py-1">
@@ -246,18 +386,22 @@ export function BlockNode({ id, data, selected }: NodeProps<BlockNodeType>) {
   return (
     <div
       data-block-shape={shape}
-      className={cn(
-        'relative text-card-foreground shadow-sm',
-        SHAPE_CLASSES[shape],
-        selected && 'ring-2 ring-ring',
-      )}
-      style={{ borderTopColor: meta.color, borderTopWidth: shape === 'integration' ? 2 : 3 }}
+      className={cn('relative text-card-foreground shadow-sm', SHAPE_CLASSES[shape])}
+      style={{
+        borderTopColor: meta.color,
+        borderTopWidth: 3,
+        ...(selected
+          ? {
+              boxShadow: `0 0 0 1px ${meta.color}, 0 0 18px -4px color-mix(in oklab, ${meta.color} 35%, transparent)`,
+            }
+          : undefined),
+      }}
       {...handlers}
     >
       <NodeMenu
         id={id}
         isEntry={data.type === 'ENTRY_POINT'}
-        visible={Boolean(selected) || hovered || menuOpen}
+        visible={selectedCount <= 1 && (Boolean(selected) || hovered || menuOpen)}
         onMenuOpenChange={setMenuOpen}
         hoverHandlers={handlers}
       />
