@@ -5,11 +5,11 @@ import { createPrismaClient, type Bot, type PrismaClient } from '@chatbot/db';
 import type { OutgoingMessage } from '@chatbot/engine-core';
 import type { ChatEvent, Scenario } from '@chatbot/model';
 import { EventQueue, createRedisConnection } from '@chatbot/queue';
-import { SecretVault } from '@chatbot/vault';
+import { SecretVault, envAad } from '@chatbot/vault';
 import { Test, type TestingModule } from '@nestjs/testing';
 import type IORedis from 'ioredis';
 import { AppModule } from '../app.module';
-import { MessengerGateway } from '../dialog/ports';
+import { HttpRequestLauncher, MessengerGateway } from '../dialog/ports';
 import { APP_CONFIG, PRISMA, type AppConfig } from '../infra/tokens';
 
 export const ADMIN_URL =
@@ -57,6 +57,12 @@ export const echoScenario: Scenario = {
   ],
 };
 
+export interface TestEnvVar {
+  name: string;
+  value: string;
+  secret: boolean;
+}
+
 export interface TestEnv {
   module: TestingModule;
   db: PrismaClient;
@@ -64,7 +70,7 @@ export interface TestEnv {
   queue: EventQueue;
   config: AppConfig;
   vault: SecretVault;
-  createBot(scenario?: Scenario): Promise<Bot>;
+  createBot(scenario?: Scenario, env?: TestEnvVar[]): Promise<Bot>;
   emit(event: ChatEvent): Promise<void>;
   texts(botId: string, chatId: string): string[];
   close(): Promise<void>;
@@ -87,8 +93,16 @@ export async function waitFor(
   throw new Error('waitFor: условие не выполнилось за отведённое время');
 }
 
+export interface TestEnvOptions {
+  launcher?: HttpRequestLauncher;
+  // Если true, используется реальный MessengerGateway (CompositeMessengerGateway) вместо подделки
+  useRealMessengerGateway?: boolean;
+  // Переопределение базового URL VK API для интеграционных тестов
+  vkApiBaseUrl?: string;
+}
+
 // Поднимает приложение engine на собственной базе и собственном префиксе BullMQ
-export async function createTestEnv(): Promise<TestEnv> {
+export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestEnv> {
   process.env.TELEGRAM_POLLING = '0';
   const dbName = `chatbot_engine_test_${randomBytes(4).toString('hex')}`;
   const testUrl = new URL(ADMIN_URL);
@@ -108,15 +122,20 @@ export async function createTestEnv(): Promise<TestEnv> {
     databaseUrl: testUrl.toString(),
     redisUrl: REDIS_URL,
     queuePrefix: prefix,
+    ...(options.vkApiBaseUrl ? { vkApiBaseUrl: options.vkApiBaseUrl } : {}),
   };
-  const module = await Test.createTestingModule({ imports: [AppModule] })
+  const builder = Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(APP_CONFIG)
     .useValue(config)
-    .overrideProvider(MessengerGateway)
-    .useValue(gateway)
     .overrideProvider(SecretVault)
-    .useValue(vault)
-    .compile();
+    .useValue(vault);
+  if (!options.useRealMessengerGateway) {
+    builder.overrideProvider(MessengerGateway).useValue(gateway);
+  }
+  if (options.launcher) {
+    builder.overrideProvider(HttpRequestLauncher).useValue(options.launcher);
+  }
+  const module = await builder.compile();
   await module.init();
 
   const db = module.get<PrismaClient>(PRISMA);
@@ -131,14 +150,14 @@ export async function createTestEnv(): Promise<TestEnv> {
     queue,
     config,
     vault,
-    async createBot(scenario = echoScenario) {
+    async createBot(scenario = echoScenario, env?: TestEnvVar[]) {
       const author = await db.author.create({
         data: { email: `${randomUUID()}@x.ru`, passwordHash: 'h' },
       });
       const project = await db.project.create({
         data: { authorId: author.id, name: 'p', scenario: {}, environment: [] },
       });
-      return db.bot.create({
+      const bot = await db.bot.create({
         data: {
           projectId: project.id,
           name: 'b',
@@ -146,6 +165,20 @@ export async function createTestEnv(): Promise<TestEnv> {
           publishedScenario: scenario as object,
           environment: [],
         },
+      });
+      if (!env || env.length === 0) return bot;
+      const stored = env.map((item) =>
+        item.secret
+          ? {
+              name: item.name,
+              secret: true,
+              secretValue: vault.encrypt(item.value, envAad(bot.id, item.name)),
+            }
+          : { name: item.name, value: item.value, secret: false },
+      );
+      return db.bot.update({
+        where: { id: bot.id },
+        data: { environment: stored as object[] },
       });
     },
     async emit(event) {
