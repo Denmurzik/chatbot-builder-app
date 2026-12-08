@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { Global, Logger, Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import dotenv from 'dotenv';
 
 // Загружаем корневой .env независимо от текущей рабочей директории (одинаковая глубина из src/ и dist/)
@@ -21,7 +21,28 @@ export interface ApiConfig {
   nodeEnv: string;
   isProduction: boolean;
   telegramPolling: boolean;
+  telegramProxy?: string;
+  vkApiBaseUrl: string;
+  vkPollingEnabled: boolean;
+  publicUrl?: string;
   queuePrefix?: string;
+}
+
+function parseOptionalProxyUrl(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`Некорректный URL прокси TELEGRAM_PROXY: "${value}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(
+      `Некорректный URL прокси TELEGRAM_PROXY (ожидается http:// или https://): "${value}"`,
+    );
+  }
+  return value;
 }
 
 // Читает и проверяет конфигурацию API из переменных окружения
@@ -54,13 +75,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     );
   }
 
-  const pollingRequested = env.TELEGRAM_POLLING?.trim() === '1';
-  if (isProduction && pollingRequested) {
-    Logger.warn('TELEGRAM_POLLING=1 игнорируется в production', 'Config');
+  const telegramPolling = env.TELEGRAM_POLLING?.trim() === '1';
+
+  const publicUrl = env.PUBLIC_URL?.trim() || undefined;
+  if (isProduction && !telegramPolling && !publicUrl) {
+    throw new Error('В production не задана переменная окружения PUBLIC_URL');
   }
-  const telegramPolling = !isProduction && pollingRequested;
 
   const queuePrefix = env.QUEUE_PREFIX?.trim() || undefined;
+  const telegramProxy = parseOptionalProxyUrl(env.TELEGRAM_PROXY);
+  const vkApiBaseUrl =
+    env.VK_API_BASE_URL?.trim().replace(/\/+$/, '') || 'https://api.vk.com/method';
+  const vkPollingEnabled = env.VK_POLLING?.trim() !== '0';
 
   return {
     databaseUrl,
@@ -69,6 +95,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     nodeEnv,
     isProduction,
     telegramPolling,
+    ...(telegramProxy ? { telegramProxy } : {}),
+    vkApiBaseUrl,
+    vkPollingEnabled,
+    ...(publicUrl ? { publicUrl } : {}),
     ...(queuePrefix ? { queuePrefix } : {}),
   };
 }
