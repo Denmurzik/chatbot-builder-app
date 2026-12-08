@@ -8,7 +8,7 @@ export const encryptedSecretSchema = z.object({
 
 export type EncryptedSecret = z.infer<typeof encryptedSecretSchema>;
 
-// Переменная окружения проекта (тестового) или бота (рабочего) (п. 3.3)
+// Переменная окружения проекта (тестового) или бота (рабочего)
 export const environmentVariableSchema = z.object({
   name: z.string(),
   value: z.string().optional(),

@@ -8,8 +8,8 @@ export const RESTART_INTERRUPTED_ERROR = 'запрос прерван перез
 
 /**
  * Класс модели BCE: HttpRequestExecutor — восстановление незавершённых HTTP-запросов
- * после перезапуска engine (п. 1.5). Обработка ответов, стратегий ошибок и возобновления
- * выполняется в DialogEngine (engine-core), а запись и отправка — в DialogService.
+ * после перезапуска engine. Обработка ответов, стратегий ошибок и возобновления
+ * выполняется в DialogEngine (engine-core), запись и отправка — в DialogService.
  */
 @Injectable()
 export class HttpRequestExecutor {
@@ -22,7 +22,7 @@ export class HttpRequestExecutor {
 
   // Предполагает один процесс engine: при нескольких процессах SENT-запросы соседа были бы
   // ошибочно сочтены прерванными (несколько процессов engine вне объёма спринта 2)
-  // Переводит все http_request в статусе SENT в FAILED и ставит REQUEST_FAILED в очередь (п. 1.5)
+  // Переводит все http_request в статусе SENT в FAILED и ставит REQUEST_FAILED в очередь
   async recoverAfterRestart(): Promise<number> {
     const pending = await this.prisma.httpRequest.findMany({
       where: { status: 'SENT' },

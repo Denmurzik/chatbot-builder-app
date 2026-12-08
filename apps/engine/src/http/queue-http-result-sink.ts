@@ -8,7 +8,7 @@ const ENQUEUE_ATTEMPTS = 3;
 const ENQUEUE_RETRY_DELAY_MS = 200;
 
 // Приёмник результата HTTP-запроса: обновляет http_request и ставит событие в очередь диалога,
-// чтобы ответ обрабатывался в том же порядке, что и остальные события (п. 2.2)
+// чтобы ответ обрабатывался в том же порядке, что и остальные события
 export class QueueHttpResultSink implements HttpResultSink {
   private readonly logger = new Logger(QueueHttpResultSink.name);
 

@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { HttpRequestLauncher, type OutgoingHttpRequest } from '../dialog/ports';
 import { ExternalApiClient } from './external-api-client';
 
-// Адаптер запуска исходящего HTTP-запроса через ExternalApiClient (п. 2.6)
+// Адаптер запуска исходящего HTTP-запроса через ExternalApiClient
 @Injectable()
 export class ExternalApiHttpRequestLauncher extends HttpRequestLauncher {
   constructor(private readonly apiClient: ExternalApiClient) {

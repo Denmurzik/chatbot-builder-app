@@ -4,7 +4,7 @@ import type { OutgoingHttpRequest } from '../dialog/ports';
 
 export type { OutgoingHttpRequest };
 
-// Ограничение размера тела ответа внешней системы — 1 МБ (п. 3.1)
+// Ограничение размера тела ответа внешней системы — 1 МБ
 const MAX_RESPONSE_BODY_BYTES = 1024 * 1024;
 
 /** Приёмник результата: вызывается один раз после всех попыток. */
@@ -24,7 +24,7 @@ class HttpAttemptError extends Error {
 }
 
 /**
- * HTTP-клиент с тайм-аутом и повторами (п. 2.6).
+ * HTTP-клиент с тайм-аутом и повторами.
  * `send` не ждёт ответа: результат приходит в приёмник.
  */
 export class ExternalApiClient {
@@ -119,7 +119,7 @@ export class ExternalApiClient {
     }
   }
 
-  /** Читает тело ответа с ограничением 1 МБ (п. 3.1); при превышении прерывает без повторов. */
+  /** Читает тело ответа с ограничением 1 МБ; при превышении прерывает без повторов. */
   private async readBodyWithLimit(body: Dispatcher.ResponseData['body']): Promise<string> {
     const chunks: Buffer[] = [];
     let totalBytes = 0;
