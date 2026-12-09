@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Glass } from 'glisse';
 import { Search } from 'lucide-react';
 import type { BlockType } from '@chatbot/model';
 import { Input } from '@/components/ui/input';
@@ -72,7 +73,7 @@ function PickerBody({
           }}
           placeholder={ru.editor.picker.searchPlaceholder}
           aria-label={ru.editor.picker.searchPlaceholder}
-          className="pl-9"
+          className="bg-background/75 pl-9"
         />
       </div>
       <ScrollArea className="min-h-0 flex-1">
@@ -101,7 +102,7 @@ function PickerBody({
                           event.dataTransfer.setData(BLOCK_DRAG_MIME, type);
                           event.dataTransfer.effectAllowed = 'copy';
                         }}
-                        className="flex w-full items-center gap-3 rounded-md border border-transparent px-2 py-2 text-left hover:border-border hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                        className="flex w-full items-center gap-3 rounded-lg border border-transparent px-2 py-2 text-left transition-colors hover:border-border/60 hover:bg-accent/75 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                       >
                         <span
                           className="flex size-8 shrink-0 items-center justify-center rounded-md text-white"
@@ -137,14 +138,20 @@ export function NodePicker({ open, onOpenChange, excluded = [], onPick }: NodePi
         side="right"
         overlay={false}
         data-testid="node-picker"
-        className="w-96 gap-3 sm:max-w-96"
+        className="top-16 right-3 bottom-3 h-auto w-[calc(100%-1.5rem)] max-w-full gap-0 border-0 bg-transparent p-0 shadow-none sm:w-96 sm:max-w-96"
         onCloseAutoFocus={(event) => event.preventDefault()}
       >
-        <SheetHeader className="pb-0">
-          <SheetTitle>{ru.editor.picker.title}</SheetTitle>
-          <SheetDescription>{ru.editor.picker.description}</SheetDescription>
-        </SheetHeader>
-        <PickerBody excluded={excluded} onPick={onPick} />
+        <Glass
+          variant="regular"
+          className="flex h-full min-h-0 flex-col gap-3 overflow-hidden"
+          style={{ borderRadius: 22 }}
+        >
+          <SheetHeader className="border-b border-border/50 pr-12 pb-3">
+            <SheetTitle>{ru.editor.picker.title}</SheetTitle>
+            <SheetDescription>{ru.editor.picker.description}</SheetDescription>
+          </SheetHeader>
+          <PickerBody excluded={excluded} onPick={onPick} />
+        </Glass>
       </SheetContent>
     </Sheet>
   );

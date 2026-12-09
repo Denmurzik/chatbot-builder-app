@@ -5,6 +5,7 @@ export function applySystemTheme(): () => void {
   const query = window.matchMedia('(prefers-color-scheme: dark)');
   const apply = (dark: boolean): void => {
     document.documentElement.classList.toggle('dark', dark);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   };
   apply(query.matches);
   const listener = (event: MediaQueryListEvent): void => apply(event.matches);
