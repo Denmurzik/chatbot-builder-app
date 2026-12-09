@@ -1,55 +1,140 @@
-import type { Bot, MessengerType } from '@chatbot/db';
-import { NotImplementedError, type EnvironmentVariable } from '@chatbot/model';
-import type { EventQueue } from '@chatbot/queue';
-import { SecretVault } from '@chatbot/vault';
-import { Controller, Inject, UseGuards } from '@nestjs/common';
+import {
+  envVarInputListSchema,
+  type BotView,
+  type EnvVarInput,
+  type EnvVarView,
+  type ValidationError,
+} from '@chatbot/model';
+import type { MessengerType } from '@chatbot/db';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Put,
+  UseGuards,
+} from '@nestjs/common';
+import { type AuthenticatedAuthor, CurrentAuthor } from '../auth/current-author.decorator';
 import { JwtGuard } from '../auth/jwt.guard';
-import { PrismaService } from '../prisma/prisma.module';
-import { ProjectService } from '../projects/project.service';
-import { EVENT_QUEUE } from '../queue/queue.module';
-import { ScenarioValidator, type ValidationError } from '../validation/scenario-validator';
+import { ZodBodyPipe } from '../common/zod-body.pipe';
+import { BotService, type ConnectVkResult } from './bot.service';
+import {
+  connectTelegramBodySchema,
+  connectVkBodySchema,
+  createBotBodySchema,
+  type ConnectTelegramBody,
+  type ConnectVkBody,
+  type CreateBotBody,
+} from './dto';
 
 /**
  * Класс модели BCE: PublicationController — управление ботами, окружениями, подключением мессенджеров и публикацией.
- * Реализует UC-A-25…A-28, UC-A-32, UC-U-07, SD-6; спринт 2 (боты, окружения, подключение Telegram) и спринт 3 (публикация и переопубликация).
+ * Реализует UC-A-25…A-28, UC-A-32, UC-U-07, SD-6; спринт 2 (боты, окружения, подключение Telegram/VK, публикация и переопубликация).
  */
 @Controller('projects/:projectId/bots')
 @UseGuards(JwtGuard)
 export class PublicationController {
-  constructor(
-    private readonly prisma: PrismaService,
-    @Inject(EVENT_QUEUE) private readonly eventQueue: EventQueue,
-    private readonly validator: ScenarioValidator,
-    private readonly vault: SecretVault,
-    private readonly projectService: ProjectService,
-  ) {}
+  constructor(private readonly bots: BotService) {}
 
-  createBot(_projectId: string, _name: string): Bot {
-    void this.prisma;
-    void this.eventQueue;
-    void this.validator;
-    void this.vault;
-    void this.projectService;
-    throw new NotImplementedError('PublicationController.createBot');
+  @Get()
+  listBots(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+  ): Promise<BotView[]> {
+    return this.bots.list(author.id, projectId);
   }
 
-  setEnvironment(_botId: string, _variables: EnvironmentVariable[]): void {
-    throw new NotImplementedError('PublicationController.setEnvironment');
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  createBot(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Body(new ZodBodyPipe(createBotBodySchema)) body: CreateBotBody,
+  ): Promise<BotView> {
+    return this.bots.create(author.id, projectId, body.name);
   }
 
-  connectMessenger(_botId: string, _messenger: MessengerType, _token: string): void {
-    throw new NotImplementedError('PublicationController.connectMessenger');
+  @Delete(':botId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  deleteBot(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+  ): Promise<void> {
+    return this.bots.remove(author.id, projectId, botId);
   }
 
-  publish(_projectId: string, _botId: string): ValidationError[] {
-    throw new NotImplementedError('PublicationController.publish');
+  @Put(':botId/environment')
+  @HttpCode(HttpStatus.OK)
+  setEnvironment(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+    @Body(new ZodBodyPipe(envVarInputListSchema)) body: EnvVarInput[],
+  ): Promise<EnvVarView[]> {
+    return this.bots.setEnvironment(author.id, projectId, botId, body);
   }
 
-  republish(_projectId: string, _botId: string): ValidationError[] {
-    throw new NotImplementedError('PublicationController.republish');
+  // Подключение Telegram к боту (connectMessenger, п. 2.11); для опубликованного бота webhook переключается сразу
+  @Put(':botId/connections/telegram')
+  @HttpCode(HttpStatus.OK)
+  connectMessenger(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+    @Body(new ZodBodyPipe(connectTelegramBodySchema)) body: ConnectTelegramBody,
+  ): Promise<{ messenger: 'TELEGRAM'; tokenMask: string; botUsername: string }> {
+    return this.bots.connectTelegram(author.id, projectId, botId, body.token);
   }
 
-  isTokenInUse(_messenger: MessengerType, _tokenHash: string): boolean {
-    throw new NotImplementedError('PublicationController.isTokenInUse');
+  @Delete(':botId/connections/telegram')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  disconnectMessenger(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+  ): Promise<void> {
+    return this.bots.disconnectTelegram(author.id, projectId, botId);
+  }
+
+  // Подключение сообщества VK к боту (Callback API или Bots Long Poll)
+  @Put(':botId/connections/vk')
+  @HttpCode(HttpStatus.OK)
+  connectVk(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+    @Body(new ZodBodyPipe(connectVkBodySchema)) body: ConnectVkBody,
+  ): Promise<ConnectVkResult> {
+    return this.bots.connectVk(author.id, projectId, botId, body);
+  }
+
+  @Delete(':botId/connections/vk')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  disconnectVk(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+  ): Promise<void> {
+    return this.bots.disconnectVk(author.id, projectId, botId);
+  }
+
+  // Публикация и переопубликация бота (п. 2.11): 200 { bot, warnings } или 422 { errors }
+  @Post(':botId/publish')
+  @HttpCode(HttpStatus.OK)
+  publish(
+    @CurrentAuthor() author: AuthenticatedAuthor,
+    @Param('projectId') projectId: string,
+    @Param('botId') botId: string,
+  ): Promise<{ bot: BotView; warnings: ValidationError[] }> {
+    return this.bots.publish(author.id, projectId, botId);
+  }
+
+  isTokenInUse(messenger: MessengerType, tokenHash: string): Promise<boolean> {
+    return this.bots.isTokenInUse(messenger, tokenHash);
   }
 }
