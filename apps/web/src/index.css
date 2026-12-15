@@ -42,7 +42,7 @@
   /* Токены Glisse (Liquid Glass) в палитре Steel Slate + FIELD LIME */
   --lg-glass: rgb(246 250 255 / 0.66);
   --lg-foreground: #0F172A;
-  --lg-fill: #4D7C0F;
+  --lg-fill: #A3E635;
   --lg-on: #65A30D;
   --lg-destructive: #DC2626;
   --lg-blur: 18px;
@@ -87,7 +87,7 @@
   /* Токены Glisse (Liquid Glass) в тёмной теме */
   --lg-glass: rgb(22 29 41 / 0.62);
   --lg-foreground: #F1F5F9;
-  --lg-fill: #558F10;
+  --lg-fill: #A3E635;
   --lg-on: #84CC16;
   --lg-destructive: #EF4444;
   --lg-blur: 18px;
@@ -376,3 +376,9 @@
     }
   }
 }
+
+/* Акцентные кнопки Glisse: лайм #A3E635 с тёмным текстом (дефолт Glisse — белый) */
+.lg-button[data-variant="filled"]:not([data-destructive]):not([data-tint]) {
+  color: var(--primary-foreground);
+}
+
