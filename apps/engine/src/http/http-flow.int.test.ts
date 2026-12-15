@@ -167,7 +167,7 @@ describe('HTTP-поток: отправка, приём результата, в
     // /start сбрасывает диалог и запускает новый запрос; ответ на первый становится устаревшим
     await env.emit({
       type: 'START_COMMAND',
-      channel: 'MESSENGER',
+      channel: 'TELEGRAM',
       botId: bot.id,
       chatId: 'tg:h4',
       userId: 'u1',
@@ -185,7 +185,7 @@ describe('HTTP-поток: отправка, приём результата, в
     await env.queue.enqueue(
       {
         type: 'RESPONSE_RECEIVED',
-        channel: 'MESSENGER',
+        channel: 'TELEGRAM',
         botId: bot.id,
         chatId: 'tg:h4',
         userId: 'u1',
@@ -255,7 +255,7 @@ describe('HTTP-поток: отправка, приём результата, в
     await env.queue.enqueue(
       {
         type: 'RESPONSE_RECEIVED',
-        channel: 'MESSENGER',
+        channel: 'TELEGRAM',
         botId: bot.id,
         chatId: 'tg:h6',
         userId: 'u1',

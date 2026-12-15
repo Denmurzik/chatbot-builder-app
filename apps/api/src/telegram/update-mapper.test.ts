@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapUpdate } from './update-mapper';
+import { mapUpdate, TelegramUpdateMapper } from './update-mapper';
 
 const chat = { id: 555, type: 'private' as const, first_name: 'A' };
 const from = { id: 777, is_bot: false, first_name: 'A' };
@@ -13,7 +13,7 @@ describe('mapUpdate', () => {
     expect(r).toEqual({
       event: {
         type: 'TEXT_MESSAGE',
-        channel: 'MESSENGER',
+        channel: 'TELEGRAM',
         botId: 'bot1',
         chatId: 'tg:555',
         userId: 'tg:777',
@@ -55,7 +55,7 @@ describe('mapUpdate', () => {
     expect(r).toEqual({
       event: {
         type: 'BUTTON_PRESS',
-        channel: 'MESSENGER',
+        channel: 'TELEGRAM',
         botId: 'bot1',
         chatId: 'tg:555',
         userId: 'tg:777',
@@ -85,7 +85,7 @@ describe('mapUpdate', () => {
     expect(
       mapUpdate('bot1', {
         update_id: 15,
-        edited_message: { message_id: 1, date: 0, chat, from, text: 'x' },
+        edited_message: { message_id: 1, date: 0, edit_date: 1, chat, from, text: 'x' },
       }),
     ).toBeNull();
     expect(
@@ -132,5 +132,15 @@ describe('mapUpdate', () => {
         } as never,
       }),
     ).toBeNull();
+  });
+
+  it('TelegramUpdateMapper.map делегирует в mapUpdate', () => {
+    const mapper = new TelegramUpdateMapper();
+    const r = mapper.map('bot1', {
+      update_id: 21,
+      message: { message_id: 1, date: 0, chat, from, text: 'ок' },
+    });
+    expect(r?.event.channel).toBe('TELEGRAM');
+    expect(r?.jobId).toBe('tg-bot1-21');
   });
 });

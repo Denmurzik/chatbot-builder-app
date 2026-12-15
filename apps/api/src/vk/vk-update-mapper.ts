@@ -1,4 +1,5 @@
 import type { ChatEvent } from '@chatbot/model';
+import { Injectable } from '@nestjs/common';
 
 export interface VkMessageObject {
   id?: number;
@@ -86,7 +87,7 @@ export function mapVkUpdate(
 
     const jobId = `vk-${botId}-${String(suffix)}`;
     const base = {
-      channel: 'MESSENGER' as const,
+      channel: 'VK' as const,
       botId,
       chatId: `vk:${message.peer_id}`,
       userId: `vk:${message.from_id}`,
@@ -118,7 +119,7 @@ export function mapVkUpdate(
     return {
       event: {
         type: 'BUTTON_PRESS',
-        channel: 'MESSENGER',
+        channel: 'VK',
         botId,
         chatId: `vk:${obj.peer_id}`,
         userId: `vk:${obj.user_id}`,
@@ -130,4 +131,12 @@ export function mapVkUpdate(
   }
 
   return null;
+}
+
+// Маппер входящих событий VK в доменные ChatEvent
+@Injectable()
+export class VkUpdateMapper {
+  map(botId: string, update: VkUpdate): { event: ChatEvent; jobId: string } | null {
+    return mapVkUpdate(botId, update);
+  }
 }

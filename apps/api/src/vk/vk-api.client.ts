@@ -1,8 +1,12 @@
+import { randomInt } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { API_CONFIG, type ApiConfig } from '../config';
+import type { VkInlineKeyboard } from './vk-formatter';
 import type { VkUpdate } from './vk-update-mapper';
 
 const VK_API_VERSION = '5.199';
+// Верхняя граница положительного 32-битного signed int для random_id в VK API
+const VK_RANDOM_ID_MAX = 2_147_483_647;
 
 export interface VkGroupInfo {
   id: number;
@@ -81,7 +85,7 @@ export class VkApiClient {
     return data.response;
   }
 
-  // Проверяет токен и возвращает данные сообщества (groups.getById)
+  // Проверяет токен и возвращает данные сообщества
   async getGroupById(token: string, groupId?: number): Promise<VkGroupInfo> {
     const params: Record<string, string> = {};
     if (groupId !== undefined) {
@@ -160,6 +164,19 @@ export class VkApiClient {
       event_id: params.eventId,
       user_id: String(params.userId),
       peer_id: String(params.peerId),
+    });
+  }
+
+  // Отправляет сообщение пользователю или в беседу VK (messages.send)
+  async sendMessage(
+    token: string,
+    params: { peerId: number; message: string; keyboard?: VkInlineKeyboard },
+  ): Promise<number> {
+    return this.callMethod<number>('messages.send', token, {
+      peer_id: String(params.peerId),
+      random_id: String(randomInt(1, VK_RANDOM_ID_MAX)),
+      message: params.message,
+      ...(params.keyboard ? { keyboard: JSON.stringify(params.keyboard) } : {}),
     });
   }
 }

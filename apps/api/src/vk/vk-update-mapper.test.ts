@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapVkUpdate } from './vk-update-mapper';
+import { mapVkUpdate, VkUpdateMapper } from './vk-update-mapper';
 
 describe('mapVkUpdate', () => {
   it('преобразует /start и «Начать» (в любом регистре) в START_COMMAND', () => {
@@ -14,7 +14,7 @@ describe('mapVkUpdate', () => {
       expect(res).toEqual({
         event: {
           type: 'START_COMMAND',
-          channel: 'MESSENGER',
+          channel: 'VK',
           botId: 'bot-1',
           chatId: 'vk:2000001',
           userId: 'vk:42',
@@ -34,7 +34,7 @@ describe('mapVkUpdate', () => {
     expect(res).toEqual({
       event: {
         type: 'TEXT_MESSAGE',
-        channel: 'MESSENGER',
+        channel: 'VK',
         botId: 'bot-2',
         chatId: 'vk:100',
         userId: 'vk:100',
@@ -88,7 +88,7 @@ describe('mapVkUpdate', () => {
       expect(res).toEqual({
         event: {
           type: 'BUTTON_PRESS',
-          channel: 'MESSENGER',
+          channel: 'VK',
           botId: 'bot-3',
           chatId: 'vk:77',
           userId: 'vk:77',
@@ -108,5 +108,16 @@ describe('mapVkUpdate', () => {
         object: { user_id: 1, peer_id: 1, event_id: 'e1' },
       }),
     ).toBeNull();
+  });
+
+  it('класс VkUpdateMapper делегирует в mapVkUpdate', () => {
+    const mapper = new VkUpdateMapper();
+    const res = mapper.map('bot-9', {
+      type: 'message_new',
+      event_id: 'ev-9',
+      object: { message: { id: 1, peer_id: 10, from_id: 20, text: 'тест' } },
+    });
+    expect(res?.event.channel).toBe('VK');
+    expect(res?.jobId).toBe('vk-bot-9-ev-9');
   });
 });

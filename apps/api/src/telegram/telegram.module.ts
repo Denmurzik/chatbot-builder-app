@@ -1,29 +1,27 @@
 import { Module } from '@nestjs/common';
+import { ChannelBaseModule } from '../channel-base/channel-base.module';
 import { TELEGRAM_ADMIN_ADAPTER } from '../common/messenger-admin.port';
-import { MessengerGatewayController } from './messenger-gateway.controller';
-import { PollingService } from './polling.service';
-import { TelegramAdminAdapter } from './telegram-admin.adapter';
 import { TelegramApiFactory } from './telegram-api.factory';
+import { TelegramChannelAdapter } from './telegram-channel.adapter';
+import { TelegramFormatter } from './telegram-formatter';
+import { TelegramPollingService } from './telegram-polling.service';
+import { TelegramWebhookController } from './telegram-webhook.controller';
 import { TelegramWebhookService } from './telegram-webhook.service';
-import { UpdateIngestService } from './update-ingest.service';
+import { TelegramUpdateMapper } from './update-mapper';
 
-// Приём обновлений Telegram: webhook и long polling -> очередь событий
+// Модуль канала Telegram: webhook/polling, форматирование, исходящая доставка и админ-порт
 @Module({
-  controllers: [MessengerGatewayController],
+  imports: [ChannelBaseModule],
+  controllers: [TelegramWebhookController],
   providers: [
-    UpdateIngestService,
-    PollingService,
     TelegramApiFactory,
     TelegramWebhookService,
-    TelegramAdminAdapter,
-    { provide: TELEGRAM_ADMIN_ADAPTER, useExisting: TelegramAdminAdapter },
+    TelegramFormatter,
+    TelegramUpdateMapper,
+    TelegramChannelAdapter,
+    TelegramPollingService,
+    { provide: TELEGRAM_ADMIN_ADAPTER, useExisting: TelegramChannelAdapter },
   ],
-  exports: [
-    PollingService,
-    TelegramWebhookService,
-    TelegramApiFactory,
-    TelegramAdminAdapter,
-    TELEGRAM_ADMIN_ADAPTER,
-  ],
+  exports: [TELEGRAM_ADMIN_ADAPTER, TelegramChannelAdapter, TelegramApiFactory],
 })
 export class TelegramModule {}

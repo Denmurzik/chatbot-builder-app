@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@chatbot/db';
-import type { ChatEvent } from '@chatbot/model';
+import { resolveChannelType, type ChatEvent } from '@chatbot/model';
 import type { EventQueue } from '@chatbot/queue';
 import { Logger } from '@nestjs/common';
 import type { HttpResultSink } from './external-api-client';
@@ -53,7 +53,7 @@ export class QueueHttpResultSink implements HttpResultSink {
     if (updated.count === 0) return;
     const event: ChatEvent = {
       type,
-      channel: context.channel,
+      channel: resolveChannelType(context.channel, context.chatId),
       botId: context.botId,
       chatId: context.chatId,
       userId: context.userId,

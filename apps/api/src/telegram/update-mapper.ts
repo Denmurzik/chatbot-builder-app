@@ -1,15 +1,18 @@
 import type { ChatEvent } from '@chatbot/model';
+import { Injectable } from '@nestjs/common';
 import type { Update } from 'grammy/types';
 
 export type TelegramUpdate = Update;
 
+export interface MappedTelegramUpdate {
+  event: ChatEvent;
+  jobId: string;
+}
+
 const START_PATTERN = /^\/start(?:@\w+)?(?:\s|$)/;
 
-// Строит ChatEvent и jobId из обновления Telegram (п. 2.1); неподдерживаемые обновления -> null
-export function mapUpdate(
-  botId: string,
-  update: TelegramUpdate,
-): { event: ChatEvent; jobId: string } | null {
+// Строит ChatEvent и jobId из обновления Telegram; неподдерживаемые обновления -> null
+export function mapUpdate(botId: string, update: TelegramUpdate): MappedTelegramUpdate | null {
   const jobId = `tg-${botId}-${update.update_id}`;
 
   if (update.callback_query) {
@@ -21,7 +24,7 @@ export function mapUpdate(
     return {
       event: {
         type: 'BUTTON_PRESS',
-        channel: 'MESSENGER',
+        channel: 'TELEGRAM',
         botId,
         chatId: `tg:${chat.id}`,
         userId: `tg:${query.from.id}`,
@@ -36,7 +39,7 @@ export function mapUpdate(
   if (!message?.chat || !message.from) return null;
   const text = message.text;
   const base = {
-    channel: 'MESSENGER' as const,
+    channel: 'TELEGRAM' as const,
     botId,
     chatId: `tg:${message.chat.id}`,
     userId: `tg:${message.from.id}`,
@@ -47,4 +50,12 @@ export function mapUpdate(
   }
   // Фото, стикер и прочее без текста — текстовое сообщение с пустым payload
   return { event: { type: 'TEXT_MESSAGE', ...base, payload: text ?? '' }, jobId };
+}
+
+// Маппер входящих обновлений Telegram Bot API во внутренние события диалога
+@Injectable()
+export class TelegramUpdateMapper {
+  map(botId: string, update: TelegramUpdate): MappedTelegramUpdate | null {
+    return mapUpdate(botId, update);
+  }
 }
