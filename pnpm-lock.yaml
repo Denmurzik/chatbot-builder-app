@@ -168,9 +168,6 @@ importers:
       dotenv:
         specifier: ^16.4.7
         version: 16.6.1
-      grammy:
-        specifier: ^1.33.0
-        version: 1.46.0
       ioredis:
         specifier: ^5.4.2
         version: 5.11.1
