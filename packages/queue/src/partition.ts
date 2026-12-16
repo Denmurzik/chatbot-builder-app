@@ -24,3 +24,28 @@ export function partitionOf(key: string): number {
 export function queueName(partition: number): string {
   return `events-${partition}`;
 }
+
+export function outboundQueueName(partition: number): string {
+  return `outbound-${partition}`;
+}
+
+// Инкапсуляция функций партиционирования очередей (соответствие VP chatbot/queue)
+export class Partitioner {
+  static readonly PARTITIONS = PARTITIONS;
+
+  static dialogKey(botId: string | null, chatId: string): string {
+    return dialogKey(botId, chatId);
+  }
+
+  static partitionOf(key: string): number {
+    return partitionOf(key);
+  }
+
+  static queueName(partition: number): string {
+    return queueName(partition);
+  }
+
+  static outboundQueueName(partition: number): string {
+    return outboundQueueName(partition);
+  }
+}

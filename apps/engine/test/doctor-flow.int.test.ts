@@ -51,7 +51,7 @@ function buttonEvent(botId: string, chatId: string, callbackData: string): ChatE
   const sourceBlockId = sep >= 0 ? callbackData.slice(0, sep) : undefined;
   return {
     type: 'BUTTON_PRESS',
-    channel: 'MESSENGER',
+    channel: 'TELEGRAM',
     botId,
     chatId,
     userId: 'u1',
@@ -100,7 +100,7 @@ describe('Сквозная проверка: запись к врачу чере
   });
 
   function sentFor(botId: string, chatId: string): OutgoingMessage[] {
-    return env.gateway.sent
+    return env.sent
       .filter((item) => item.botId === botId && item.chatId === chatId)
       .map((item) => item.message);
   }

@@ -1,16 +1,16 @@
 import 'reflect-metadata';
 import type { ChatEvent } from '@chatbot/model';
+import { OutboundQueue } from '@chatbot/queue';
 import { SecretVault } from '@chatbot/vault';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from './app.module';
 import { DialogService } from './dialog/dialog.service';
-import { MessengerGateway, PreviewNotifier } from './dialog/ports';
 import { EventDispatcher } from './dispatcher/event-dispatcher';
 import { ExternalApiClient } from './http/external-api-client';
 import { HttpRequestExecutor } from './http/http-request-executor';
 import { ResponseParser } from './http/response-parser';
-import { PreviewPublisher } from './preview/preview-publisher';
+import { OUTBOUND_QUEUE } from './infra/tokens';
 
 describe('Каркас модулей Engine (skeleton)', () => {
   let moduleRef: TestingModule;
@@ -39,11 +39,9 @@ describe('Каркас модулей Engine (skeleton)', () => {
     expect(moduleRef.get(DialogService)).toBeInstanceOf(DialogService);
     expect(moduleRef.get(HttpRequestExecutor)).toBeInstanceOf(HttpRequestExecutor);
     expect(moduleRef.get(ResponseParser)).toBeInstanceOf(ResponseParser);
-    expect(moduleRef.get(PreviewPublisher)).toBeInstanceOf(PreviewPublisher);
-    expect(moduleRef.get(PreviewNotifier)).toBe(moduleRef.get(PreviewPublisher));
     expect(moduleRef.get(EventDispatcher)).toBeInstanceOf(EventDispatcher);
     expect(moduleRef.get(ExternalApiClient)).toBeInstanceOf(ExternalApiClient);
-    expect(moduleRef.get(MessengerGateway)).toBeInstanceOf(MessengerGateway);
+    expect(moduleRef.get(OUTBOUND_QUEUE)).toBeInstanceOf(OutboundQueue);
     expect(moduleRef.get(SecretVault)).toBeInstanceOf(SecretVault);
   });
 
@@ -63,7 +61,7 @@ describe('Каркас модулей Engine (skeleton)', () => {
     const vault = moduleRef.get(SecretVault);
     const event: ChatEvent = {
       type: 'RESPONSE_RECEIVED',
-      channel: 'MESSENGER',
+      channel: 'TELEGRAM',
       botId: 'bot-1',
       chatId: 'tg:1',
       userId: 'u1',

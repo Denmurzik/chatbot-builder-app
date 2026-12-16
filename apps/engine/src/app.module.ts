@@ -5,17 +5,13 @@ import { EventDispatcher } from './dispatcher/event-dispatcher';
 import { HttpRequestExecutor } from './http/http-request-executor';
 import { HttpModule } from './http/http.module';
 import { InfraModule } from './infra/infra.module';
-import { MessengerModule } from './messenger/messenger.module';
-import { PreviewModule } from './preview/preview.module';
 
 // Корневой модуль приложения engine: связывает порты DialogModule с адаптерами и координирует порядок запуска
 @Module({
   imports: [
     InfraModule,
-    MessengerModule,
     HttpModule,
-    PreviewModule,
-    DialogModule.register({ imports: [MessengerModule, HttpModule, PreviewModule] }),
+    DialogModule.register({ imports: [HttpModule] }),
     DispatcherModule,
   ],
 })
