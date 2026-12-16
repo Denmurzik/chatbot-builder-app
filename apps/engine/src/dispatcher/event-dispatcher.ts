@@ -1,59 +1,60 @@
 import { isStaleResponse } from '@chatbot/engine-core';
-import { chatEventSchema, type ChatEvent } from '@chatbot/model';
-import { PARTITIONS, createRedisConnection, queueName, type EventQueue } from '@chatbot/queue';
+import type { ChatEvent, OutboundDelivery } from '@chatbot/model';
+import type { EventQueue, OutboundQueue, QueueConsumer } from '@chatbot/queue';
 import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
-import { Worker, type Job } from 'bullmq';
-import type IORedis from 'ioredis';
 import type { DialogContextRow } from '../dialog/context.repository';
-import { DialogService } from '../dialog/dialog.service';
-import { APP_CONFIG, EVENT_QUEUE, type AppConfig } from '../infra/tokens';
+import { DialogProcessError, DialogService } from '../dialog/dialog.service';
+import { APP_CONFIG, EVENT_QUEUE, OUTBOUND_QUEUE, type AppConfig } from '../infra/tokens';
 
 // Диспетчер событий: по одному воркеру с concurrency = 1 на каждый из 16 разделов очереди (п. 2.2)
 @Injectable()
 export class EventDispatcher implements OnModuleDestroy {
   private readonly logger = new Logger(EventDispatcher.name);
-  private connection: IORedis | null = null;
-  private workers: Worker[] = [];
+  private consumer: QueueConsumer | null = null;
 
   constructor(
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(APP_CONFIG) _config: AppConfig,
     @Inject(EVENT_QUEUE) private readonly queue: EventQueue,
+    @Inject(OUTBOUND_QUEUE) private readonly outboundQueue: OutboundQueue,
     private readonly dialog: DialogService,
   ) {}
 
   // Запускает воркеры всех разделов очереди (вызывается из AppModule после recoverAfterRestart)
   async start(): Promise<void> {
-    if (this.workers.length > 0) return;
-    // Раздел не обрабатывают двое одновременно, даже при нескольких процессах engine
-    await this.queue.setGlobalConcurrency(1);
-    const connection = createRedisConnection(this.config.redisUrl);
-    this.connection = connection;
-    for (let partition = 0; partition < PARTITIONS; partition++) {
-      const worker = new Worker(queueName(partition), (job) => this.handle(job), {
-        connection,
-        concurrency: 1,
-        // Зависшее задание не перезапускается молча: оно падает с ошибкой и попадает в журнал
-        maxStalledCount: 0,
-        ...(this.config.queuePrefix ? { prefix: this.config.queuePrefix } : {}),
-      });
-      worker.on('failed', (job, error) =>
-        this.logger.error(`Задание ${job?.id} не выполнено (раздел ${partition})`, error),
-      );
-      worker.on('error', (error) =>
-        this.logger.error(`Ошибка воркера раздела ${partition}`, error),
-      );
-      this.workers.push(worker);
-    }
-    await Promise.all(this.workers.map((w) => w.waitUntilReady()));
+    if (this.consumer) return;
+    this.consumer = await this.queue.dequeue((event, jobId) => this.handle(event, jobId), {
+      onError: (error, context) =>
+        this.logger.error(`Ошибка обработки события (${context})`, error),
+    });
   }
 
   // Ошибка задания пишется в журнал и не повторяется: повтор обогнал бы следующие события диалога
-  private async handle(job: Job): Promise<void> {
+  private async handle(event: ChatEvent, jobId?: string): Promise<void> {
+    let deliveries: OutboundDelivery[] = [];
     try {
-      const event = chatEventSchema.parse(job.data);
-      await this.dialog.process(event);
+      deliveries = await this.dialog.process(event);
     } catch (error) {
-      this.logger.error(`Задание ${job.id} завершилось ошибкой`, error);
+      if (error instanceof DialogProcessError) {
+        await this.enqueueDeliveries(error.deliveries, jobId);
+      }
+      this.logger.error(`Задание ${jobId} завершилось ошибкой`, error);
+      return;
+    }
+    await this.enqueueDeliveries(deliveries, jobId);
+  }
+
+  // Ошибка записи в исходящую очередь логируется, но не роняет воркер и не откатывает контекст в БД
+  private async enqueueDeliveries(deliveries: OutboundDelivery[], jobId?: string): Promise<void> {
+    for (let i = 0; i < deliveries.length; i++) {
+      const delivery = deliveries[i];
+      try {
+        await this.outboundQueue.enqueue(delivery, jobId ? `out-${jobId}-${i}` : undefined);
+      } catch (error) {
+        this.logger.error(
+          `Не удалось поставить исходящую доставку в очередь (${delivery.channel}, chatId=${delivery.chatId})`,
+          error,
+        );
+      }
     }
   }
 
@@ -67,11 +68,9 @@ export class EventDispatcher implements OnModuleDestroy {
     return isStaleResponse(event, ctx);
   }
 
-  // Воркеры закрываются раньше Prisma и очереди (они закрываются в onApplicationShutdown InfraModule)
+  // Воркеры закрываются раньше Prisma и очередей (они закрываются в onApplicationShutdown InfraModule)
   async onModuleDestroy(): Promise<void> {
-    await Promise.all(this.workers.map((w) => w.close()));
-    this.workers = [];
-    await this.connection?.quit();
-    this.connection = null;
+    await this.consumer?.close();
+    this.consumer = null;
   }
 }

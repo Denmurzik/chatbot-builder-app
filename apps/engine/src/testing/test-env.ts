@@ -3,13 +3,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createPrismaClient, type Bot, type PrismaClient } from '@chatbot/db';
 import type { OutgoingMessage } from '@chatbot/engine-core';
-import type { ChatEvent, Scenario } from '@chatbot/model';
-import { EventQueue, createRedisConnection } from '@chatbot/queue';
+import type { ChatEvent, OutboundDelivery, PreviewEvent, Scenario } from '@chatbot/model';
+import { EventQueue, OutboundQueue, createRedisConnection } from '@chatbot/queue';
 import { SecretVault, envAad } from '@chatbot/vault';
 import { Test, type TestingModule } from '@nestjs/testing';
 import type IORedis from 'ioredis';
 import { AppModule } from '../app.module';
-import { HttpRequestLauncher, MessengerGateway } from '../dialog/ports';
+import { HttpRequestLauncher } from '../dialog/ports';
 import { APP_CONFIG, PRISMA, type AppConfig } from '../infra/tokens';
 
 export const ADMIN_URL =
@@ -20,18 +20,6 @@ export interface SentMessage {
   botId: string;
   chatId: string;
   message: OutgoingMessage;
-}
-
-// Подмена MessengerGateway: запоминает сообщения вместо отправки в Telegram
-export class FakeMessengerGateway extends MessengerGateway {
-  readonly sent: SentMessage[] = [];
-  // Включённый режим имитирует сбой отправки
-  failing = false;
-
-  async sendMessage(botId: string, chatId: string, message: OutgoingMessage): Promise<void> {
-    if (this.failing) throw new Error('Имитация сбоя отправки');
-    this.sent.push({ botId, chatId, message });
-  }
 }
 
 // Сценарий «эхо»: старт → вопрос → ответ эхом → снова вопрос
@@ -66,18 +54,29 @@ export interface TestEnvVar {
 export interface TestEnv {
   module: TestingModule;
   db: PrismaClient;
-  gateway: FakeMessengerGateway;
+  deliveries: OutboundDelivery[];
+  sent: SentMessage[];
+  previewEvents: Map<string, PreviewEvent[]>;
   queue: EventQueue;
+  outboundConsumer: OutboundQueue;
   config: AppConfig;
   vault: SecretVault;
   createBot(scenario?: Scenario, env?: TestEnvVar[]): Promise<Bot>;
   emit(event: ChatEvent): Promise<void>;
   texts(botId: string, chatId: string): string[];
+  previewEventsFor(chatId: string): PreviewEvent[];
   close(): Promise<void>;
 }
 
 export function textEvent(botId: string, chatId: string, payload: string): ChatEvent {
-  return { type: 'TEXT_MESSAGE', channel: 'MESSENGER', botId, chatId, userId: 'u1', payload };
+  return {
+    type: 'TEXT_MESSAGE',
+    channel: chatId.startsWith('vk:') ? 'VK' : 'TELEGRAM',
+    botId,
+    chatId,
+    userId: 'u1',
+    payload,
+  };
 }
 
 // Ждёт выполнения условия (опрос), иначе падает по тайм-ауту
@@ -95,10 +94,6 @@ export async function waitFor(
 
 export interface TestEnvOptions {
   launcher?: HttpRequestLauncher;
-  // Если true, используется реальный MessengerGateway (CompositeMessengerGateway) вместо подделки
-  useRealMessengerGateway?: boolean;
-  // Переопределение базового URL VK API для интеграционных тестов
-  vkApiBaseUrl?: string;
 }
 
 // Поднимает приложение engine на собственной базе и собственном префиксе BullMQ
@@ -117,21 +112,16 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
 
   const prefix = `test-engine-${randomUUID()}`;
   const vault = new SecretVault(Buffer.alloc(32, 7), Buffer.alloc(32, 8));
-  const gateway = new FakeMessengerGateway();
   const config: AppConfig = {
     databaseUrl: testUrl.toString(),
     redisUrl: REDIS_URL,
     queuePrefix: prefix,
-    ...(options.vkApiBaseUrl ? { vkApiBaseUrl: options.vkApiBaseUrl } : {}),
   };
   const builder = Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(APP_CONFIG)
     .useValue(config)
     .overrideProvider(SecretVault)
     .useValue(vault);
-  if (!options.useRealMessengerGateway) {
-    builder.overrideProvider(MessengerGateway).useValue(gateway);
-  }
   if (options.launcher) {
     builder.overrideProvider(HttpRequestLauncher).useValue(options.launcher);
   }
@@ -141,13 +131,42 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
   const db = module.get<PrismaClient>(PRISMA);
   const redis: IORedis = createRedisConnection(REDIS_URL);
   const queue = new EventQueue(redis, { prefix });
+
+  // Потребитель исходящей очереди на том же префиксе: собирает сообщения мессенджеров и события превью
+  const deliveries: OutboundDelivery[] = [];
+  const sent: SentMessage[] = [];
+  const previewEvents = new Map<string, PreviewEvent[]>();
+  const outboundConsumer = new OutboundQueue(redis, { prefix, autoStart: false });
+  const recordMessenger = async (delivery: OutboundDelivery): Promise<void> => {
+    deliveries.push(delivery);
+    if (delivery.channel === 'TELEGRAM' || delivery.channel === 'VK') {
+      for (const message of delivery.messages) {
+        sent.push({ botId: delivery.botId, chatId: delivery.chatId, message });
+      }
+    }
+  };
+  await outboundConsumer.dequeue('TELEGRAM', recordMessenger);
+  await outboundConsumer.dequeue('VK', recordMessenger);
+  await outboundConsumer.dequeue('PREVIEW', async (delivery) => {
+    deliveries.push(delivery);
+    if (delivery.channel === 'PREVIEW') {
+      const list = previewEvents.get(delivery.chatId) ?? [];
+      list.push(...delivery.events);
+      previewEvents.set(delivery.chatId, list);
+    }
+  });
+  await outboundConsumer.start();
+
   let jobSeq = 0;
 
   return {
     module,
     db,
-    gateway,
+    deliveries,
+    sent,
+    previewEvents,
     queue,
+    outboundConsumer,
     config,
     vault,
     async createBot(scenario = echoScenario, env?: TestEnvVar[]) {
@@ -186,11 +205,15 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       await queue.enqueue(event, `job-${jobSeq}`);
     },
     texts(botId, chatId) {
-      return gateway.sent
+      return sent
         .filter((s) => s.botId === botId && s.chatId === chatId)
         .map((s) => s.message.text);
     },
+    previewEventsFor(chatId) {
+      return previewEvents.get(chatId) ?? [];
+    },
     async close() {
+      await outboundConsumer.close();
       await module.close();
       await queue.close();
       const keys = await redis.keys(`${prefix}:*`);

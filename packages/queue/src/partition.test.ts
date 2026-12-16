@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { PARTITIONS, dialogKey, fnv1a32, partitionOf, queueName } from './partition';
+import {
+  PARTITIONS,
+  Partitioner,
+  dialogKey,
+  fnv1a32,
+  outboundQueueName,
+  partitionOf,
+  queueName,
+} from './partition';
 
 // Эталонная реализация FNV-1a 32 бита по UTF-8 байтам (независимая от кода пакета)
 function referenceFnv1a(key: string): number {
@@ -55,5 +63,19 @@ describe('partition', () => {
   it('queueName: events-<номер>', () => {
     expect(queueName(0)).toBe('events-0');
     expect(queueName(15)).toBe('events-15');
+  });
+
+  it('outboundQueueName: outbound-<номер>', () => {
+    expect(outboundQueueName(0)).toBe('outbound-0');
+    expect(outboundQueueName(15)).toBe('outbound-15');
+  });
+
+  it('Partitioner делегирует методы партиционирования', () => {
+    expect(Partitioner.PARTITIONS).toBe(16);
+    expect(Partitioner.dialogKey('bot1', 'tg:1')).toBe('bot1:tg:1');
+    expect(Partitioner.dialogKey(null, 'preview:p:s')).toBe('preview:preview:p:s');
+    expect(Partitioner.partitionOf('bot1:tg:1')).toBe(partitionOf('bot1:tg:1'));
+    expect(Partitioner.queueName(3)).toBe('events-3');
+    expect(Partitioner.outboundQueueName(3)).toBe('outbound-3');
   });
 });

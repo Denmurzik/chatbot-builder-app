@@ -1,8 +1,7 @@
 import { PARTITIONS, createRedisConnection, queueName } from '@chatbot/queue';
 import { Queue } from 'bullmq';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PRISMA } from '../infra/tokens';
-import { EVENT_QUEUE } from '../infra/tokens';
+import { EVENT_QUEUE, OUTBOUND_QUEUE, PRISMA } from '../infra/tokens';
 import { EventDispatcher } from './event-dispatcher';
 import { REDIS_URL, createTestEnv, textEvent, waitFor, type TestEnv } from '../testing/test-env';
 
@@ -38,7 +37,7 @@ describe('EventDispatcher', () => {
     expect(env.texts(bot.id, 'tg:9')).toEqual(['Что сказать?']);
   });
 
-  it('при остановке сначала закрываются воркеры, затем очередь и Prisma', async () => {
+  it('при остановке сначала закрываются воркеры, затем очереди и Prisma', async () => {
     const own = await createTestEnv();
     const order: string[] = [];
     const dispatcher = own.module.get(EventDispatcher);
@@ -47,10 +46,16 @@ describe('EventDispatcher', () => {
       await originalDestroy();
       order.push('workers');
     };
+    const outboundQueue = own.module.get<{ close(): Promise<void> }>(OUTBOUND_QUEUE);
+    const originalOutboundClose = outboundQueue.close.bind(outboundQueue);
+    outboundQueue.close = async () => {
+      order.push('outboundQueue');
+      await originalOutboundClose();
+    };
     const queue = own.module.get<{ close(): Promise<void> }>(EVENT_QUEUE);
     const originalQueueClose = queue.close.bind(queue);
     queue.close = async () => {
-      order.push('queue');
+      order.push('eventQueue');
       await originalQueueClose();
     };
     const prisma = own.module.get<{ $disconnect(): Promise<void> }>(PRISMA);
@@ -60,6 +65,6 @@ describe('EventDispatcher', () => {
       await originalDisconnect();
     };
     await own.close();
-    expect(order).toEqual(['workers', 'queue', 'prisma']);
+    expect(order).toEqual(['workers', 'outboundQueue', 'eventQueue', 'prisma']);
   });
 });

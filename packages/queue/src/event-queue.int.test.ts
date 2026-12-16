@@ -12,7 +12,7 @@ const prefix = `test-queue-${randomUUID()}`;
 
 const event = (chatId: string): ChatEvent => ({
   type: 'TEXT_MESSAGE',
-  channel: 'MESSENGER',
+  channel: 'TELEGRAM',
   botId: 'bot1',
   chatId,
   userId: 'u1',
@@ -69,5 +69,34 @@ describe('EventQueue', () => {
       expect(await q.getGlobalConcurrency()).toBe(3);
       await q.close();
     }
+  });
+
+  it('dequeue доставляет события обработчику и stopWorkers идемпотентно останавливает воркеров', async () => {
+    const received: Array<{ event: ChatEvent; jobId?: string }> = [];
+    const errors: unknown[] = [];
+
+    const consumer = await queue.dequeue(
+      async (ev, jobId) => {
+        received.push({ event: ev, jobId });
+      },
+      {
+        onError: (err) => errors.push(err),
+      },
+    );
+
+    const ev2 = event('c-dequeue');
+    await queue.enqueue(ev2, 'job-dequeue-1');
+
+    const deadline = Date.now() + 5000;
+    while (received.length < 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    expect(errors).toEqual([]);
+    expect(received.some((item) => item.jobId === 'job-dequeue-1' && item.event.chatId === 'c-dequeue')).toBe(true);
+
+    // Идемпотентная остановка через consumer.close() и повторный stopWorkers()
+    await consumer.close();
+    await queue.stopWorkers();
   });
 });

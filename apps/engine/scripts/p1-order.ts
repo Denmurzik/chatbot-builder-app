@@ -27,7 +27,7 @@ const prefix = `p1-${randomUUID()}`;
 function makeEvent(dialog: number, seq: number): ChatEvent {
   return {
     type: 'TEXT_MESSAGE',
-    channel: 'MESSENGER',
+    channel: 'TELEGRAM',
     botId: 'p1-bot',
     chatId: `chat-${dialog}`,
     userId: 'u',

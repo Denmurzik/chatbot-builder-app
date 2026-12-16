@@ -4,14 +4,16 @@ import {
   escapeValue,
   type EngineResult,
   type HttpOutcome,
-  type OutgoingMessage,
 } from '@chatbot/engine-core';
 import {
   environmentSchema,
   parsePreviewChatId,
   scenarioSchema,
+  toDbChannel,
   type ChatEvent,
   type Environment,
+  type OutboundDelivery,
+  type PreviewEvent,
   type Scenario,
 } from '@chatbot/model';
 import { SecretVault } from '@chatbot/vault';
@@ -20,7 +22,18 @@ import { PRISMA } from '../infra/tokens';
 import { ContextRepository, type DialogContextRow } from './context.repository';
 import { buildEnvironment } from './environment';
 import { decryptHeaders, toStoredHeaders } from './http-headers';
-import { HttpRequestLauncher, MessengerGateway, PreviewNotifier } from './ports';
+import { HttpRequestLauncher } from './ports';
+
+// Ошибка обработки события с исходящими уведомлениями (например, системное сообщение об ошибке в превью)
+export class DialogProcessError extends Error {
+  constructor(
+    readonly deliveries: OutboundDelivery[],
+    override readonly cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'DialogProcessError';
+  }
+}
 
 interface Processed {
   result: EngineResult;
@@ -30,7 +43,7 @@ interface Processed {
 }
 
 // Обработка одного события диалога по п. 2.2: транзакция с блокировкой контекста,
-// отправка сообщений и публикация в превью только после фиксации
+// формирование исходящих доставок и запуск HTTP-запросов только после фиксации
 @Injectable()
 export class DialogService {
   private readonly logger = new Logger(DialogService.name);
@@ -40,21 +53,23 @@ export class DialogService {
     private readonly vault: SecretVault,
     private readonly engine: DialogEngine,
     private readonly repository: ContextRepository,
-    private readonly gateway: MessengerGateway,
     private readonly launcher: HttpRequestLauncher,
-    private readonly preview: PreviewNotifier,
   ) {}
 
-  async process(event: ChatEvent): Promise<void> {
-    const isPreview = event.channel === 'PREVIEW' || event.botId === null;
+  async process(event: ChatEvent): Promise<OutboundDelivery[]> {
+    const isPreview = event.channel === 'PREVIEW';
+    const dbChannel = toDbChannel(event.channel);
     let previewProjectId: string | null = null;
     if (isPreview) {
       const parsed = parsePreviewChatId(event.chatId);
       if (!parsed) {
         this.logger.warn(`Некорректный chatId превью, событие пропущено: chatId=${event.chatId}`);
-        return;
+        return [];
       }
       previewProjectId = parsed.projectId;
+    } else if (!event.botId) {
+      this.logger.warn(`Отсутствует botId для канала ${event.channel}, событие пропущено`);
+      return [];
     }
     const contextBotId = isPreview ? null : event.botId;
 
@@ -90,7 +105,7 @@ export class DialogService {
         }
         const secretMasks = collectSecretMasks(envVars, env);
 
-        await this.repository.ensureExists(tx, contextBotId, event.chatId, event.userId, event.channel);
+        await this.repository.ensureExists(tx, contextBotId, event.chatId, event.userId, dbChannel);
         const row = await this.loadContext(tx, contextBotId, event.chatId);
         if (!row) throw new Error('Контекст диалога не найден после создания');
 
@@ -144,7 +159,7 @@ export class DialogService {
 
         const data = {
           userId: event.userId,
-          channel: event.channel,
+          channel: dbChannel,
           state: result.context.state,
           currentBlockId: result.context.currentBlockId,
           variables: result.context.variables,
@@ -201,19 +216,22 @@ export class DialogService {
       });
     } catch (error) {
       if (isPreview) {
-        // После отката транзакции сообщаем автору в превью о сбое сценария или движка (п. 2.2)
-        await this.publishPreviewError(event.chatId, error);
+        // После отката транзакции передаём системное сообщение об ошибке в превью через OutboundQueue
+        const delivery: OutboundDelivery = {
+          channel: 'PREVIEW',
+          botId: null,
+          chatId: event.chatId,
+          events: [
+            { type: 'system', text: `Ошибка сценария: ${describeError(error)}`, blockId: null },
+          ],
+        };
+        throw new DialogProcessError([delivery], error);
       }
       throw error;
     }
-    if (!processed) return;
+    if (!processed) return [];
 
-    // После фиксации: сообщения пользователю (или публикация в Redis для превью), затем запуск HTTP-запроса
-    if (isPreview) {
-      await this.publishPreview(event.chatId, processed.result);
-    } else {
-      await this.sendAll(contextBotId!, event.chatId, processed.result.outbox);
-    }
+    // После фиксации: запускаем исходящий HTTP-запрос и возвращаем пакет исходящих доставок
     if (processed.result.httpRequest && processed.httpRequestId) {
       const request = processed.result.httpRequest;
       this.launcher.launch(
@@ -227,6 +245,21 @@ export class DialogService {
         request,
       );
     }
+
+    if (event.channel === 'PREVIEW') {
+      return [buildPreviewDelivery(event.chatId, processed.result)];
+    }
+    if (processed.result.outbox.length > 0) {
+      return [
+        {
+          channel: event.channel,
+          botId: contextBotId!,
+          chatId: event.chatId,
+          messages: processed.result.outbox,
+        },
+      ];
+    }
+    return [];
   }
 
   // Загружает контекст диалога с блокировкой строки (операция DialogEngine.loadContext, I/O-часть)
@@ -251,52 +284,32 @@ export class DialogService {
       FOR SHARE`;
     return rows[0] ?? null;
   }
+}
 
-  // Ошибка отправки не отменяет сохранённое состояние: пишется в журнал
-  private async sendAll(botId: string, chatId: string, messages: OutgoingMessage[]): Promise<void> {
-    try {
-      await this.gateway.sendMessages(botId, chatId, messages);
-    } catch (error) {
-      this.logger.error(`Не удалось отправить сообщения боту ${botId}, чат ${chatId}`, error);
+// Формирует исходящую доставку превью: сообщения, системные уведомления, подсветка блока и переменные
+function buildPreviewDelivery(chatId: string, result: EngineResult): OutboundDelivery {
+  const events: PreviewEvent[] = [];
+  for (const message of result.outbox) {
+    if (message.kind === 'system') {
+      events.push({ type: 'system', text: message.text, blockId: message.blockId ?? null });
+    } else {
+      events.push({ type: 'message', message });
     }
   }
-
-  // Публикация событий превью в Redis после фиксации: обычные сообщения и системные (с их blockId),
-  // подсветка текущего блока и переменные. Ошибка публикации не отменяет сохранённое состояние.
-  private async publishPreview(chatId: string, result: EngineResult): Promise<void> {
-    try {
-      for (const message of result.outbox) {
-        if (message.kind === 'system') {
-          await this.preview.publishSystemMessage(chatId, message.text, message.blockId ?? null);
-        } else {
-          await this.preview.publishMessage(chatId, message);
-        }
-      }
-      await this.preview.publishCurrentBlock(
-        chatId,
-        result.highlightBlockId ?? result.context.currentBlockId,
-      );
-      await this.preview.publishVariables(chatId, result.context.variables);
-    } catch (error) {
-      this.logger.error(`Не удалось опубликовать события превью для ${chatId}`, error);
-    }
-  }
-
-  // Публикует системное сообщение в превью при откате транзакции (невалидный черновик или сбой движка)
-  private async publishPreviewError(chatId: string, error: unknown): Promise<void> {
-    try {
-      await this.preview.publishSystemMessage(
-        chatId,
-        `Ошибка сценария: ${describeError(error)}`,
-        null,
-      );
-    } catch (pubError) {
-      this.logger.error(
-        `Не удалось опубликовать системное сообщение об ошибке превью для ${chatId}`,
-        pubError,
-      );
-    }
-  }
+  events.push({
+    type: 'currentBlock',
+    blockId: result.highlightBlockId ?? result.context.currentBlockId,
+  });
+  events.push({
+    type: 'variables',
+    variables: result.context.variables,
+  });
+  return {
+    channel: 'PREVIEW',
+    botId: null,
+    chatId,
+    events,
+  };
 }
 
 // Формирует краткое описание ошибки (ZodError или обычного Error) для системного сообщения в превью

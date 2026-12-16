@@ -69,21 +69,48 @@ module.exports = {
     {
       name: 'api-business-no-interaction',
       comment:
-        'В apps/api слой бизнес-логики не может зависеть от слоя взаимодействия (telegram, vk)',
+        'В apps/api слой бизнес-логики и channel-base не могут зависеть от слоя взаимодействия (telegram, vk, preview)',
       severity: 'error',
       from: {
-        path: '^apps/api/src/(auth|projects|validation|publication|import-export|preview)/',
+        path: '^apps/api/src/(auth|projects|validation|publication|import-export|channel-base)/',
         pathNot:
           '(^|/)(app\\.module|main|configure-app|index|config)\\.ts$|\\.(test|int\\.test)\\.ts$|(^|/)testing/',
       },
       to: {
-        path: '^apps/api/src/(telegram|vk)/',
+        path: '^apps/api/src/(telegram|vk|preview)/',
+      },
+    },
+    {
+      name: 'api-business-no-channel-base',
+      comment:
+        'В apps/api прикладные модули бизнес-логики не зависят от базового пакета каналов channel-base',
+      severity: 'error',
+      from: {
+        path: '^apps/api/src/(auth|projects|validation|publication|import-export)/',
+        pathNot:
+          '(^|/)(app\\.module|main|configure-app|index|config)\\.ts$|\\.(test|int\\.test)\\.ts$|(^|/)testing/',
+      },
+      to: {
+        path: '^apps/api/src/channel-base/',
+      },
+    },
+    {
+      name: 'api-channel-base-deps',
+      comment:
+        'Пакет channel-base зависит только от базовой инфраструктуры (prisma, vault, queue, @chatbot/{model,db,vault,queue}) и не импортирует common, бизнес-модули, адаптеры каналов или engine-core',
+      severity: 'error',
+      from: {
+        path: '^apps/api/src/channel-base/',
+        pathNot: '\\.(test|int\\.test)\\.ts$',
+      },
+      to: {
+        path: '^(apps/api/src/(common|auth|projects|validation|publication|import-export|preview|telegram|vk)/|packages/engine-core/)',
       },
     },
     {
       name: 'api-base-no-upper-layers',
       comment:
-        'В apps/api базовый слой (prisma, vault, queue, common) не может зависеть от бизнес-логики или взаимодействия',
+        'В apps/api базовый слой (prisma, vault, queue, common) не может зависеть от бизнес-логики, channel-base или взаимодействия',
       severity: 'error',
       from: {
         path: '^apps/api/src/(prisma|vault|queue|common)/',
@@ -91,7 +118,46 @@ module.exports = {
           '(^|/)(app\\.module|main|configure-app|index|config)\\.ts$|\\.(test|int\\.test)\\.ts$|(^|/)testing/',
       },
       to: {
-        path: '^apps/api/src/(auth|projects|validation|publication|import-export|preview|telegram|vk)/',
+        path: '^apps/api/src/(auth|projects|validation|publication|import-export|channel-base|preview|telegram|vk)/',
+      },
+    },
+    {
+      name: 'api-messenger-adapters-no-infra',
+      comment:
+        'Адаптеры мессенджеров (telegram, vk) не могут напрямую зависеть от БД, хранилища секретов, очереди, бизнес-модулей, preview и engine-core',
+      severity: 'error',
+      from: {
+        path: '^apps/api/src/(telegram|vk)/',
+        pathNot: '\\.(test|int\\.test)\\.ts$',
+      },
+      to: {
+        path: '^(apps/api/src/(prisma|vault|queue|auth|projects|validation|publication|import-export|preview)/|packages/(db|vault|queue|engine-core)/)',
+      },
+    },
+    {
+      name: 'api-messenger-adapters-isolated',
+      comment: 'Адаптеры мессенджеров telegram и vk не могут зависеть друг от друга',
+      severity: 'error',
+      from: {
+        path: '^apps/api/src/(telegram|vk)/',
+        pathNot: '\\.(test|int\\.test)\\.ts$',
+      },
+      to: {
+        path: '^apps/api/src/(telegram|vk)/',
+        pathNot: '^apps/api/src/$1/',
+      },
+    },
+    {
+      name: 'api-preview-deps',
+      comment:
+        'Адаптер превью (preview) работает через channel-base и auth, не обращается напрямую к БД, vault, queue, common, бизнес-модулям и адаптерам мессенджеров',
+      severity: 'error',
+      from: {
+        path: '^apps/api/src/preview/',
+        pathNot: '\\.(test|int\\.test)\\.ts$',
+      },
+      to: {
+        path: '^(apps/api/src/(prisma|vault|queue|common|projects|validation|publication|import-export|telegram|vk)/|packages/(db|vault|queue|engine-core)/)',
       },
     },
     {
@@ -111,7 +177,7 @@ module.exports = {
     {
       name: 'engine-business-no-interaction',
       comment:
-        'В apps/engine слой бизнес-логики (dialog, dispatcher) не может зависеть от слоя взаимодействия (messenger, http, preview)',
+        'В apps/engine слой бизнес-логики (dialog, dispatcher) не может зависеть от слоя взаимодействия (http)',
       severity: 'error',
       from: {
         path: '^apps/engine/src/(dialog|dispatcher)/',
@@ -119,7 +185,20 @@ module.exports = {
           '(^|/)(app\\.module|main|configure-app|index|config)\\.ts$|\\.(test|int\\.test)\\.ts$|(^|/)testing/',
       },
       to: {
-        path: '^apps/engine/src/(messenger|http|preview)/',
+        path: '^apps/engine/src/http/',
+      },
+    },
+    {
+      name: 'engine-dialog-no-queue',
+      comment:
+        'В apps/engine модуль dialog не зависит от dispatcher, http и @chatbot/queue',
+      severity: 'error',
+      from: {
+        path: '^apps/engine/src/dialog/',
+        pathNot: '\\.(test|int\\.test)\\.ts$',
+      },
+      to: {
+        path: '^(apps/engine/src/(dispatcher|http)/|packages/queue/)',
       },
     },
     {
@@ -133,7 +212,7 @@ module.exports = {
           '(^|/)(app\\.module|main|configure-app|index|config)\\.ts$|\\.(test|int\\.test)\\.ts$|(^|/)testing/',
       },
       to: {
-        path: '^apps/engine/src/(dialog|dispatcher|messenger|http|preview)/',
+        path: '^apps/engine/src/(dialog|dispatcher|http)/',
       },
     },
   ],

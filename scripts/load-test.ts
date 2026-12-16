@@ -7,18 +7,20 @@ import { performance } from 'node:perf_hooks';
 import { createPrismaClient, type PrismaClient } from '../packages/db/dist/index';
 import {
   DialogEngine,
-  type OutgoingMessage,
   type PendingHttpRequest,
 } from '../packages/engine-core/dist/index';
-import type { ChatEvent, OutgoingMessageLike, Scenario } from '../packages/model/dist/index';
-import { EventQueue, PARTITIONS, createRedisConnection } from '../packages/queue/dist/index';
+import type { ChatEvent, OutboundDelivery, Scenario } from '../packages/model/dist/index';
+import {
+  EventQueue,
+  OutboundQueue,
+  PARTITIONS,
+  createRedisConnection,
+} from '../packages/queue/dist/index';
 import { SecretVault } from '../packages/vault/dist/index';
 import { ContextRepository } from '../apps/engine/dist/dialog/context.repository';
 import { DialogService } from '../apps/engine/dist/dialog/dialog.service';
 import {
   HttpRequestLauncher,
-  MessengerGateway,
-  PreviewNotifier,
   type OutgoingHttpRequest,
 } from '../apps/engine/dist/dialog/ports';
 import { EventDispatcher } from '../apps/engine/dist/dispatcher/event-dispatcher';
@@ -123,31 +125,10 @@ function buildExpectedMessages(dialogIndex: number, steps: number): string[] {
   return expected;
 }
 
-// Быстрый in-memory шлюз мессенджера: сохраняет упорядоченные ответы по каждому chatId
-class LoadMessengerGateway extends MessengerGateway {
-  readonly messagesByChat = new Map<string, string[]>();
-
-  async sendMessage(_botId: string, chatId: string, message: OutgoingMessage): Promise<void> {
-    let list = this.messagesByChat.get(chatId);
-    if (!list) {
-      list = [];
-      this.messagesByChat.set(chatId, list);
-    }
-    list.push(message.text);
-  }
-}
-
 class NoopHttpRequestLauncher extends HttpRequestLauncher {
   launch(_request: OutgoingHttpRequest, _pending: PendingHttpRequest): void {
     // Нагрузочный сценарий не использует внешние HTTP-блоки
   }
-}
-
-class NoopPreviewNotifier extends PreviewNotifier {
-  async publishMessage(_chatId: string, _message: OutgoingMessageLike): Promise<void> {}
-  async publishCurrentBlock(_chatId: string, _blockId: string | null): Promise<void> {}
-  async publishVariables(_chatId: string, _variables: Record<string, string>): Promise<void> {}
-  async publishSystemMessage(_chatId: string, _text: string, _blockId?: string | null): Promise<void> {}
 }
 
 // Обёртка над реальным DialogService для точного учёта задержек и ошибок обработки событий
@@ -161,22 +142,21 @@ class InstrumentedDialogService extends DialogService {
     vault: SecretVault,
     engine: DialogEngine,
     repository: ContextRepository,
-    gateway: MessengerGateway,
     launcher: HttpRequestLauncher,
-    preview: PreviewNotifier,
     private readonly enqueuedAt: Map<string, number>,
   ) {
-    super(prisma, vault, engine, repository, gateway, launcher, preview);
+    super(prisma, vault, engine, repository, launcher);
   }
 
-  override async process(event: ChatEvent): Promise<void> {
+  override async process(event: ChatEvent): Promise<OutboundDelivery[]> {
     const key = `${event.chatId}:${event.payload ?? ''}`;
     try {
-      await super.process(event);
+      const deliveries = await super.process(event);
       const startedAt = this.enqueuedAt.get(key);
       if (startedAt !== undefined) {
         this.latenciesMs.push(performance.now() - startedAt);
       }
+      return deliveries;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.errors.push(`${key}: ${message}`);
@@ -217,7 +197,10 @@ async function main(): Promise<void> {
   const prisma = createPrismaClient(databaseUrl);
   const redis = createRedisConnection(redisUrl);
   const queue = new EventQueue(redis, { prefix: queuePrefix });
-  const gateway = new LoadMessengerGateway();
+  const outboundQueue = new OutboundQueue(redis, { prefix: queuePrefix });
+  const messagesByChat = new Map<string, string[]>();
+  let deliveredMessages = 0;
+  const totalExpectedMessages = dialogs * (2 * steps + 1);
   const enqueuedAt = new Map<string, number>();
 
   const config: AppConfig = {
@@ -231,12 +214,10 @@ async function main(): Promise<void> {
     vault,
     new DialogEngine(),
     new ContextRepository(),
-    gateway,
     new NoopHttpRequestLauncher(),
-    new NoopPreviewNotifier(),
     enqueuedAt,
   );
-  const dispatcher = new EventDispatcher(config, queue, dialogService);
+  const dispatcher = new EventDispatcher(config, queue, outboundQueue, dialogService);
 
   let authorId: string | null = null;
   let projectId: string | null = null;
@@ -271,6 +252,19 @@ async function main(): Promise<void> {
     });
     botId = bot.id;
 
+    await outboundQueue.dequeue('TELEGRAM', async (delivery) => {
+      if (delivery.channel !== 'TELEGRAM') return;
+      let list = messagesByChat.get(delivery.chatId);
+      if (!list) {
+        list = [];
+        messagesByChat.set(delivery.chatId, list);
+      }
+      for (const message of delivery.messages) {
+        list.push(message.text);
+        deliveredMessages += 1;
+      }
+    });
+
     await dispatcher.start();
 
     const startedAt = performance.now();
@@ -286,7 +280,7 @@ async function main(): Promise<void> {
           const payload = payloads[seq];
           const event: ChatEvent = {
             type: seq === 0 ? 'START_COMMAND' : 'TEXT_MESSAGE',
-            channel: 'MESSENGER',
+            channel: 'TELEGRAM',
             botId: bot.id,
             chatId,
             userId,
@@ -298,7 +292,12 @@ async function main(): Promise<void> {
       }),
     );
 
-    await waitUntil(() => dialogService.processedEvents >= totalEvents, WAIT_TIMEOUT_MS);
+    await waitUntil(
+      () =>
+        dialogService.processedEvents >= totalEvents &&
+        (deliveredMessages >= totalExpectedMessages || dialogService.errors.length > 0),
+      WAIT_TIMEOUT_MS,
+    );
     const durationMs = performance.now() - startedAt;
 
     // Проверка строгих инвариантов по всем диалогам
@@ -316,7 +315,7 @@ async function main(): Promise<void> {
     for (let dialogIndex = 0; dialogIndex < dialogs; dialogIndex++) {
       const chatId = `load-chat-${dialogIndex}`;
       const expected = buildExpectedMessages(dialogIndex, steps);
-      const actual = gateway.messagesByChat.get(chatId) ?? [];
+      const actual = messagesByChat.get(chatId) ?? [];
 
       if (actual.length !== expected.length) {
         violations.push(
@@ -366,6 +365,9 @@ async function main(): Promise<void> {
   } finally {
     await dispatcher.onModuleDestroy().catch((error: unknown) => {
       console.error('Ошибка остановки EventDispatcher:', error);
+    });
+    await outboundQueue.close().catch((error: unknown) => {
+      console.error('Ошибка закрытия OutboundQueue:', error);
     });
     await queue.close().catch((error: unknown) => {
       console.error('Ошибка закрытия EventQueue:', error);

@@ -1,6 +1,7 @@
 import { headerAad } from '@chatbot/vault';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NoopHttpRequestLauncher } from '../http/http-request-launcher';
+import { OUTBOUND_QUEUE } from '../infra/tokens';
 import { createTestEnv, textEvent, waitFor, type TestEnv } from '../testing/test-env';
 
 describe('обработка событий диалога (PostgreSQL + Redis)', () => {
@@ -117,16 +118,25 @@ describe('обработка событий диалога (PostgreSQL + Redis)'
 
   it('сбой отправки не откатывает сохранённый контекст, воркер продолжает работу', async () => {
     const bot = await env.createBot();
-    env.gateway.failing = true;
-    await env.emit(textEvent(bot.id, 'tg:6', 'старт'));
-    await waitFor(async () => {
-      const row = await env.db.dialogContext.findFirst({
-        where: { botId: bot.id, chatId: 'tg:6' },
+    const outboundQueue = env.module.get<{ enqueue: (...args: unknown[]) => Promise<void> }>(
+      OUTBOUND_QUEUE,
+    );
+    const enqueueSpy = vi
+      .spyOn(outboundQueue, 'enqueue')
+      .mockRejectedValueOnce(new Error('Имитация сбоя записи в OutboundQueue'));
+    try {
+      await env.emit(textEvent(bot.id, 'tg:6', 'старт'));
+      await waitFor(async () => {
+        const row = await env.db.dialogContext.findFirst({
+          where: { botId: bot.id, chatId: 'tg:6' },
+        });
+        return row?.state === 'WAITING_USER';
       });
-      return row?.state === 'WAITING_USER';
-    });
-    env.gateway.failing = false;
-    expect(env.texts(bot.id, 'tg:6')).toEqual([]);
+      expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      expect(env.texts(bot.id, 'tg:6')).toEqual([]);
+    } finally {
+      enqueueSpy.mockRestore();
+    }
 
     await env.emit(textEvent(bot.id, 'tg:6', 'привет'));
     await waitFor(() => env.texts(bot.id, 'tg:6').length >= 2);
