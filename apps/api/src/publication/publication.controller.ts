@@ -5,7 +5,7 @@ import {
   type EnvVarView,
   type ValidationError,
 } from '@chatbot/model';
-import type { MessengerType } from '@chatbot/db';
+import type { MessengerType } from '@chatbot/model';
 import {
   Body,
   Controller,

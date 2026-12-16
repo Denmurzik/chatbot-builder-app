@@ -1,19 +1,35 @@
 import 'reflect-metadata';
 import { randomBytes } from 'node:crypto';
 import { parsePreviewChatId, type ChatEvent, type PreviewEvent } from '@chatbot/model';
-import { dialogKey, partitionOf, queueName, type EventQueue } from '@chatbot/queue';
+import {
+  dialogKey,
+  partitionOf,
+  queueName,
+  type EventQueue,
+  type OutboundQueue,
+} from '@chatbot/queue';
 import type { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import IORedis from 'ioredis';
 import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from 'vitest';
 import { AppModule } from '../src/app.module';
 import { SESSION_COOKIE_NAME } from '../src/config';
 import { configureApp } from '../src/configure-app';
 import { PreviewCleanupService } from '../src/preview/preview-cleanup.service';
-import { EVENT_QUEUE } from '../src/queue/queue.module';
+import { EVENT_QUEUE, OUTBOUND_QUEUE } from '../src/queue/queue.module';
 import { createIsolatedTestDb, type IsolatedTestDb } from './test-db';
 
 interface StartAck {
@@ -99,7 +115,7 @@ describe('Socket.IO-шлюз превью (интеграционные тест
   let port: number;
   let redisPub: IORedis;
   let eventQueue: EventQueue;
-  let enqueueSpy: ReturnType<typeof vi.spyOn>;
+  let enqueueSpy: MockInstance<EventQueue['enqueue']>;
   const openSockets: Socket[] = [];
 
   const prevEnv = {
@@ -529,10 +545,11 @@ describe('Socket.IO-шлюз превью (интеграционные тест
     expect(fromOtherAuthor.chatId).not.toBe(`preview:${owner.projectId}:${otherAuthorSessionId}`);
   });
 
-  it('события PreviewEvent из Redis доставляются только в комнату своего сеанса', async () => {
+  it('события PreviewEvent из OutboundQueue доставляются только в комнату своего сеанса', async () => {
     const owner = await registerAuthorWithProject('pubsub@example.com');
     const socket1 = await openClient(owner.cookieHeader);
     const socket2 = await openClient(owner.cookieHeader);
+    const outboundQueue = app.get<OutboundQueue>(OUTBOUND_QUEUE);
 
     const ack1 = await emitAck<StartAck>(socket1, 'start', { projectId: owner.projectId });
     const ack2 = await emitAck<StartAck>(socket2, 'start', { projectId: owner.projectId });
@@ -549,9 +566,12 @@ describe('Socket.IO-шлюз превью (интеграционные тест
     };
     const nextOn1 = waitPreviewEvent(socket1);
 
-    // Некорректный JSON не должен ломать подписчика
-    await redisPub.publish(`preview:${ack1.chatId}`, '{broken-json');
-    await redisPub.publish(`preview:${ack1.chatId}`, JSON.stringify(eventFor1));
+    await outboundQueue.enqueue({
+      channel: 'PREVIEW',
+      botId: null,
+      chatId: ack1.chatId!,
+      events: [eventFor1],
+    });
 
     expect(await nextOn1).toEqual(eventFor1);
 
@@ -567,14 +587,24 @@ describe('Socket.IO-шлюз превью (интеграционные тест
       text: 'Старое событие',
       blockId: 'b1',
     };
-    await redisPub.publish(`preview:${ack1.chatId}`, JSON.stringify(systemEvent));
+    await outboundQueue.enqueue({
+      channel: 'PREVIEW',
+      botId: null,
+      chatId: ack1.chatId!,
+      events: [systemEvent],
+    });
 
     const newRoomEvent: PreviewEvent = {
       type: 'currentBlock',
       blockId: 'b2',
     };
     const nextOn1New = waitPreviewEvent(socket1);
-    await redisPub.publish(`preview:${ack1New.chatId}`, JSON.stringify(newRoomEvent));
+    await outboundQueue.enqueue({
+      channel: 'PREVIEW',
+      botId: null,
+      chatId: ack1New.chatId!,
+      events: [newRoomEvent],
+    });
 
     expect(await nextOn1New).toEqual(newRoomEvent);
     expect(receivedOn1AfterRejoin).toEqual([newRoomEvent]);

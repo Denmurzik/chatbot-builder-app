@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from './auth/auth.module';
+import { ChannelBaseModule } from './channel-base/channel-base.module';
 import { ConfigModule } from './config';
 import { ImportExportModule } from './import-export/import-export.module';
 import { PreviewModule } from './preview/preview.module';
@@ -21,6 +22,7 @@ import { VkModule } from './vk/vk.module';
     AuthModule,
     ProjectModule.register({ imports: [TelegramModule, VkModule] }),
     QueueModule,
+    ChannelBaseModule,
     TelegramModule,
     VkModule,
     ValidatorModule,
