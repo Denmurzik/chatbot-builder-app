@@ -12,6 +12,13 @@ export interface TelegramApi {
   deleteWebhook(): Promise<unknown>;
   getMe(): Promise<{ username?: string }>;
   answerCallbackQuery(callbackQueryId: string): Promise<unknown>;
+  sendMessage(
+    chatId: number | string,
+    text: string,
+    other?: {
+      reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] };
+    },
+  ): Promise<unknown>;
 }
 
 const REQUEST_TIMEOUT_SECONDS = 10;

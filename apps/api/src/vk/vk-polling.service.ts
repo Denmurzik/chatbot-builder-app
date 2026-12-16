@@ -1,26 +1,20 @@
-import type { EventQueue } from '@chatbot/queue';
-import { SecretVault, tokenAad } from '@chatbot/vault';
 import {
   Inject,
   Injectable,
   Logger,
   type BeforeApplicationShutdown,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
 } from '@nestjs/common';
-import { parseVkStoredConfig } from '../common/messenger-admin.port';
 import { API_CONFIG, type ApiConfig } from '../config';
-import { PrismaService } from '../prisma/prisma.module';
-import { EVENT_QUEUE } from '../queue/queue.module';
 import { VkApiClient } from './vk-api.client';
-import { mapVkUpdate, type VkMessageEventObject, type VkUpdate } from './vk-update-mapper';
+import { VkChannelAdapter, type VkPoller } from './vk-channel.adapter';
 
 const RETRY_DELAY_MS = 1000;
 
-interface RunningBotLoop {
-  controller: AbortController;
+interface PollingEntry {
   token: string;
   groupId: number;
+  controller: AbortController;
   loop: Promise<void>;
 }
 
@@ -39,83 +33,71 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// Bots Long Poll клиент для опубликованных VK-ботов с режимом LONG_POLL
+// Сервис циклов VK Bots Long Poll: жизненный цикл подключённых ботов и корректная остановка при завершении
 @Injectable()
-export class VkPollingService
-  implements OnApplicationBootstrap, BeforeApplicationShutdown, OnApplicationShutdown
-{
+export class VkPollingService implements VkPoller, OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(VkPollingService.name);
-  private readonly running = new Map<string, RunningBotLoop>();
+  private readonly entries = new Map<string, PollingEntry>();
 
   constructor(
     @Inject(API_CONFIG) private readonly config: ApiConfig,
-    private readonly prisma: PrismaService,
-    @Inject(EVENT_QUEUE) private readonly queue: EventQueue,
-    private readonly vault: SecretVault,
+    private readonly adapter: VkChannelAdapter,
     private readonly vkApi: VkApiClient,
-  ) {}
-
-  async onApplicationBootstrap(): Promise<void> {
-    if (!this.config.vkPollingEnabled) return;
-    const connections = await this.prisma.client.messengerConnection.findMany({
-      where: { messenger: 'VK', bot: { status: 'PUBLISHED' } },
-    });
-    for (const connection of connections) {
-      const cfg = parseVkStoredConfig(connection.config);
-      if (!cfg || cfg.mode !== 'LONG_POLL') continue;
-      try {
-        const token = this.vault.decrypt(
-          { cipherText: connection.tokenCipher, mask: connection.tokenMask },
-          tokenAad(connection.botId, 'VK'),
-        );
-        await this.startBot(connection.botId, token, cfg.groupId);
-      } catch (err) {
-        this.logger.error(
-          `Не удалось запустить VK Long Poll для бота ${connection.botId}: ${
-            err instanceof Error ? err.name : 'UnknownError'
-          }`,
-        );
-      }
-    }
+  ) {
+    this.adapter.registerPoller(this);
   }
 
-  // Запускает цикл Bots Long Poll для бота; при смене токена или groupId перезапускает
-  async startBot(botId: string, token: string, groupId: number): Promise<void> {
+  // Запускает (или перезапускает при смене токена/группы) цикл Long Poll для бота
+  async ensureBot(botId: string, token: string, groupId: number): Promise<void> {
     if (!this.config.vkPollingEnabled) return;
-    const existing = this.running.get(botId);
-    if (existing && existing.token === token && existing.groupId === groupId) {
-      return;
-    }
+
+    const existing = this.entries.get(botId);
     if (existing) {
+      if (existing.token === token && existing.groupId === groupId) {
+        return;
+      }
       await this.stopBot(botId);
     }
 
     const controller = new AbortController();
     const loop = this.runLoop(botId, token, groupId, controller.signal);
-    this.running.set(botId, { controller, token, groupId, loop });
+    this.entries.set(botId, { token, groupId, controller, loop });
     this.logger.log(`VK Bots Long Poll запущен для бота ${botId} (группа ${groupId})`);
   }
+  
+  startBot(botId: string, token: string, groupId: number): Promise<void> {
+    return this.ensureBot(botId, token, groupId);
+  }
 
-  // Останавливает цикл опроса бота (если передан token — только при совпадении токена)
+  // Останавливает цикл Long Poll; если передан token, останавливает только при совпадении с активным токеном
   async stopBot(botId: string, token?: string): Promise<void> {
-    const existing = this.running.get(botId);
-    if (!existing) return;
-    if (token !== undefined && existing.token !== token) return;
-    this.running.delete(botId);
-    existing.controller.abort();
-    await existing.loop.catch(() => undefined);
+    const entry = this.entries.get(botId);
+    if (!entry) return;
+    if (token !== undefined && entry.token !== token) {
+      return;
+    }
+    this.entries.delete(botId);
+    entry.controller.abort();
+    await entry.loop.catch(() => undefined);
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    if (!this.config.vkPollingEnabled) return;
+    const connections = await this.adapter.listPublishedConnections();
+    for (const conn of connections) {
+      if (conn.vk?.mode === 'LONG_POLL' && conn.vk.groupId) {
+        await this.ensureBot(conn.botId, conn.token, conn.vk.groupId);
+      }
+    }
   }
 
   async beforeApplicationShutdown(): Promise<void> {
-    await this.stopAll();
-  }
-
-  async onApplicationShutdown(): Promise<void> {
-    await this.stopAll();
-  }
-
-  private async stopAll(): Promise<void> {
-    await Promise.all([...this.running.keys()].map((id) => this.stopBot(id)));
+    const active = [...this.entries.values()];
+    this.entries.clear();
+    for (const entry of active) {
+      entry.controller.abort();
+    }
+    await Promise.all(active.map((entry) => entry.loop.catch(() => undefined)));
   }
 
   private async runLoop(
@@ -142,9 +124,7 @@ export class VkPollingService
         if (signal.aborted) break;
 
         if (res.failed === 1) {
-          if (res.ts !== undefined) {
-            serverInfo = { ...serverInfo, ts: res.ts };
-          }
+          if (res.ts !== undefined) serverInfo = { ...serverInfo, ts: res.ts };
           continue;
         }
         if (res.failed === 2 || res.failed === 3) {
@@ -152,13 +132,11 @@ export class VkPollingService
           continue;
         }
 
-        if (res.ts !== undefined) {
-          serverInfo = { ...serverInfo, ts: res.ts };
-        }
+        if (res.ts !== undefined) serverInfo = { ...serverInfo, ts: res.ts };
 
         for (const update of res.updates ?? []) {
           if (signal.aborted) break;
-          await this.handleUpdate(botId, token, update);
+          await this.adapter.handlePolledUpdate(botId, token, update);
         }
       } catch (err) {
         if (signal.aborted) break;
@@ -168,32 +146,6 @@ export class VkPollingService
         serverInfo = null;
         await abortableDelay(RETRY_DELAY_MS, signal);
       }
-    }
-  }
-
-  private async handleUpdate(botId: string, token: string, update: VkUpdate): Promise<void> {
-    if (update.type === 'message_event') {
-      const obj = update.object as VkMessageEventObject | undefined;
-      if (obj?.event_id && typeof obj.user_id === 'number' && typeof obj.peer_id === 'number') {
-        try {
-          await this.vkApi.sendMessageEventAnswer(token, {
-            eventId: obj.event_id,
-            userId: obj.user_id,
-            peerId: obj.peer_id,
-          });
-        } catch (err) {
-          this.logger.warn(
-            `Не удалось отправить messages.sendMessageEventAnswer (Long Poll) для бота ${botId}: ${
-              err instanceof Error ? err.name : 'UnknownError'
-            }`,
-          );
-        }
-      }
-    }
-
-    const mapped = mapVkUpdate(botId, update);
-    if (mapped) {
-      await this.queue.enqueue(mapped.event, mapped.jobId);
     }
   }
 }
