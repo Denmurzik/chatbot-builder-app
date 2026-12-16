@@ -1,4 +1,4 @@
-import { Prisma, type MessengerType } from '@chatbot/db';
+import { Prisma } from '@chatbot/db';
 import {
   environmentSchema,
   type BotConnectionView,
@@ -6,6 +6,7 @@ import {
   type EnvVarInput,
   type EnvVarView,
   type EnvironmentVariable,
+  type MessengerType,
   type Scenario,
   type ValidationError,
   type VkConnectionMode,
@@ -306,40 +307,65 @@ export class BotService {
       });
     }
     // Вне транзакции: ошибка внешнего API мессенджера даёт 502, и бот не меняется
-    for (const conn of connections) {
-      await this.messenger.connect(conn.messenger, botId, conn.token, conn.config);
+    const connected: DecryptedConnection[] = [];
+    try {
+      for (const conn of connections) {
+        await this.messenger.connect(conn.messenger, botId, conn.token, conn.config);
+        connected.push(conn);
+      }
+    } catch (err) {
+      if (bot.status !== 'PUBLISHED') {
+        for (const conn of connected) {
+          await this.messenger
+            .disconnect(conn.messenger, botId, conn.token, conn.config)
+            .catch(() => undefined);
+        }
+      }
+      throw err;
     }
 
-    const updated = await this.prisma.client.$transaction(async (tx) => {
-      // Статус читаем внутри транзакции: параллельные публикации тоже сбрасывают контексты
-      // FOR UPDATE: параллельная публикация ждёт и видит уже обновлённый статус
-      const current = await tx.$queryRaw<{ status: string }[]>`
-        SELECT status FROM bot WHERE id = ${botId} FOR UPDATE`;
-      if (current.length === 0) throw new NotFoundException('Бот не найден');
-      const wasPublished = current[0]!.status === 'PUBLISHED';
-      const result = await tx.bot.update({
-        where: { id: botId },
-        data: {
-          publishedScenario: structuredClone(scenario) as unknown as Prisma.InputJsonValue,
-          status: 'PUBLISHED',
-          publishedAt: new Date(),
-        },
-        include: { connections: true },
-      });
-      if (wasPublished) {
-        // Новая версия сценария: прежние диалоги завершаются, следующее сообщение начнёт с начала
-        await tx.dialogContext.updateMany({
-          where: { botId },
+    let updated: BotWithConnections;
+    try {
+      updated = await this.prisma.client.$transaction(async (tx) => {
+        // Статус читаем внутри транзакции: параллельные публикации тоже сбрасывают контексты
+        // FOR UPDATE: параллельная публикация ждёт и видит уже обновлённый статус
+        const current = await tx.$queryRaw<{ status: string }[]>`
+          SELECT status FROM bot WHERE id = ${botId} FOR UPDATE`;
+        if (current.length === 0) throw new NotFoundException('Бот не найден');
+        const wasPublished = current[0]!.status === 'PUBLISHED';
+        const result = await tx.bot.update({
+          where: { id: botId },
           data: {
-            state: 'FINISHED',
-            currentBlockId: null,
-            variables: {},
-            currentRequestId: null,
+            publishedScenario: structuredClone(scenario) as unknown as Prisma.InputJsonValue,
+            status: 'PUBLISHED',
+            publishedAt: new Date(),
           },
+          include: { connections: true },
         });
+        if (wasPublished) {
+          // Новая версия сценария: прежние диалоги завершаются, следующее сообщение начнёт с начала
+          await tx.dialogContext.updateMany({
+            where: { botId },
+            data: {
+              state: 'FINISHED',
+              currentBlockId: null,
+              variables: {},
+              currentRequestId: null,
+            },
+          });
+        }
+        return result;
+      });
+    } catch (err) {
+      if (bot.status !== 'PUBLISHED') {
+        for (const conn of connected) {
+          await this.messenger
+            .disconnect(conn.messenger, botId, conn.token, conn.config)
+            .catch(() => undefined);
+        }
       }
-      return result;
-    });
+      throw err;
+    }
     return { bot: this.toView(updated), warnings };
   }
 

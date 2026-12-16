@@ -57,6 +57,8 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:?задайте PUBLIC_URL}
       TELEGRAM_POLLING: ${TELEGRAM_POLLING:-0}
       TELEGRAM_PROXY: ${TELEGRAM_PROXY:-}
+      VK_POLLING: ${VK_POLLING:-1}
+      VK_API_BASE_URL: ${VK_API_BASE_URL:-}
       API_PORT: '3000'
     # Уникальный алиас: в общей сети NPM могут быть чужие сервисы api/web
     networks:
@@ -89,7 +91,6 @@ services:
       <<: *app-env
       # Хосты, на которые бот может отправлять HTTP-запросы (защита внутренней сети сервера)
       HTTP_ALLOWED_HOSTS: ${HTTP_ALLOWED_HOSTS:-mock-clinic}
-      TELEGRAM_PROXY: ${TELEGRAM_PROXY:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

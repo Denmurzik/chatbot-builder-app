@@ -1,12 +1,14 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { ChannelBaseModule } from '../channel-base/channel-base.module';
+import { PreviewChannelAdapter } from './preview-channel.adapter';
 import { PreviewCleanupService } from './preview-cleanup.service';
 import { PreviewGateway } from './preview.gateway';
-import { PreviewSubscriber } from './preview-subscriber';
 
-// Модуль превью сценария: Socket.IO-шлюз, подписчик Redis pub/sub и очистка старых контекстов (UC-A-20…A-23)
+// Модуль превью сценария: Socket.IO-шлюз, адаптер канала превью и очистка старых контекстов (UC-A-20…A-23)
 @Module({
-  imports: [AuthModule],
-  providers: [PreviewSubscriber, PreviewGateway, PreviewCleanupService],
+  imports: [AuthModule, ChannelBaseModule],
+  providers: [PreviewCleanupService, PreviewChannelAdapter, PreviewGateway],
+  exports: [PreviewChannelAdapter, PreviewCleanupService],
 })
 export class PreviewModule {}

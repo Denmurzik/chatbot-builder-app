@@ -1,8 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
-import { parsePreviewChatId, type ChatEvent, type PreviewEvent } from '@chatbot/model';
-import type { EventQueue } from '@chatbot/queue';
-import { Inject, Logger, type OnModuleDestroy } from '@nestjs/common';
+import type { PreviewEvent } from '@chatbot/model';
+import type { OnModuleDestroy } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
@@ -17,9 +15,8 @@ import type { DefaultEventsMap, Namespace, Socket } from 'socket.io';
 import { AuthService } from '../auth/auth.service';
 import type { AuthenticatedAuthor } from '../auth/current-author.decorator';
 import { SESSION_COOKIE_NAME } from '../config';
-import { PrismaService } from '../prisma/prisma.module';
-import { EVENT_QUEUE } from '../queue/queue.module';
-import { PreviewSubscriber } from './preview-subscriber';
+import { PreviewChannelAdapter } from './preview-channel.adapter';
+import type { PreviewSocketEmitter } from './preview-socket-emitter';
 
 interface PreviewSocketData {
   author?: AuthenticatedAuthor;
@@ -59,7 +56,6 @@ interface ButtonPayload {
   callbackData?: unknown;
 }
 
-const MAX_SESSION_ID_LENGTH = 128;
 const MAX_TEXT_LENGTH = 4096;
 const MAX_CALLBACK_DATA_LENGTH = 64;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -135,9 +131,13 @@ function parseCookie(cookieHeader: string | undefined, name: string): string | n
   },
 })
 export class PreviewGateway
-  implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleDestroy
+  implements
+    PreviewSocketEmitter,
+    OnGatewayInit,
+    OnGatewayConnection,
+    OnGatewayDisconnect,
+    OnModuleDestroy
 {
-  private readonly logger = new Logger(PreviewGateway.name);
   private readonly expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   @WebSocketServer()
@@ -145,15 +145,12 @@ export class PreviewGateway
 
   constructor(
     private readonly authService: AuthService,
-    private readonly prisma: PrismaService,
-    @Inject(EVENT_QUEUE) private readonly eventQueue: EventQueue,
-    private readonly subscriber: PreviewSubscriber,
+    private readonly adapter: PreviewChannelAdapter,
   ) {}
 
   afterInit(server: PreviewNamespace): void {
-    this.subscriber.setHandler((chatId, event) => {
-      server.to(chatId).emit('preview', event);
-    });
+    this.server = server;
+    this.adapter.setEmitter(this);
 
     server.use((socket: PreviewSocket, next) => {
       const token = parseCookie(socket.handshake.headers.cookie, SESSION_COOKIE_NAME);
@@ -191,8 +188,12 @@ export class PreviewGateway
     this.expiryTimers.clear();
   }
 
+  emitPreview(chatId: string, event: PreviewEvent): void {
+    this.server?.to(chatId).emit('preview', event);
+  }
+
   @SubscribeMessage('start')
-  async handleStart(
+  async start(
     @ConnectedSocket() client: PreviewSocket,
     @MessageBody() payload: StartPayload | undefined,
   ): Promise<{ chatId: string } | { error: string }> {
@@ -212,16 +213,13 @@ export class PreviewGateway
       return { error: 'forbidden' };
     }
 
-    const project = await this.prisma.client.project.findFirst({
-      where: { id: projectId, authorId: author.id },
-      select: { id: true },
-    });
-    if (!project) {
+    const isOwner = await this.adapter.verifyProjectOwnership(projectId, author.id);
+    if (!isOwner) {
       this.scheduleDisconnect(client);
       return { error: 'forbidden' };
     }
 
-    const sessionId = await this.resolveSessionId(author.id, projectId, payload?.sessionId);
+    const sessionId = await this.adapter.resolveSessionId(author.id, projectId, payload?.sessionId);
     const chatId = `preview:${projectId}:${sessionId}`;
 
     if (client.data.chatId && client.data.chatId !== chatId) {
@@ -231,7 +229,7 @@ export class PreviewGateway
     client.data.chatId = chatId;
     client.data.sessionId = sessionId;
 
-    const enqueued = await this.enqueueEvent(client, {
+    const enqueued = await this.adapter.enqueuePreviewEvent(sessionId, {
       type: 'START_COMMAND',
       channel: 'PREVIEW',
       botId: null,
@@ -249,7 +247,7 @@ export class PreviewGateway
   }
 
   @SubscribeMessage('input')
-  async handleInput(
+  async input(
     @ConnectedSocket() client: PreviewSocket,
     @MessageBody() payload: InputPayload | undefined,
   ): Promise<{ ok: true } | { error: string }> {
@@ -267,7 +265,7 @@ export class PreviewGateway
       return { error: `Текст сообщения не должен превышать ${MAX_TEXT_LENGTH} символов` };
     }
 
-    const enqueued = await this.enqueueEvent(client, {
+    const enqueued = await this.adapter.enqueuePreviewEvent(session.sessionId, {
       type: 'TEXT_MESSAGE',
       channel: 'PREVIEW',
       botId: null,
@@ -281,7 +279,7 @@ export class PreviewGateway
   }
 
   @SubscribeMessage('button')
-  async handleButton(
+  async button(
     @ConnectedSocket() client: PreviewSocket,
     @MessageBody() payload: ButtonPayload | undefined,
   ): Promise<{ ok: true } | { error: string }> {
@@ -302,7 +300,7 @@ export class PreviewGateway
     }
 
     const sourceBlockId = callbackData.slice(0, sep);
-    const enqueued = await this.enqueueEvent(client, {
+    const enqueued = await this.adapter.enqueuePreviewEvent(session.sessionId, {
       type: 'BUTTON_PRESS',
       channel: 'PREVIEW',
       botId: null,
@@ -317,7 +315,7 @@ export class PreviewGateway
   }
 
   @SubscribeMessage('restart')
-  async handleRestart(
+  async restart(
     @ConnectedSocket() client: PreviewSocket,
   ): Promise<{ ok: true } | { error: string }> {
     if (this.rejectIfExpired(client)) {
@@ -327,7 +325,7 @@ export class PreviewGateway
     const session = this.getActiveSession(client);
     if (!session) return { error: 'Сеанс превью не запущен' };
 
-    const enqueued = await this.enqueueEvent(client, {
+    const enqueued = await this.adapter.enqueuePreviewEvent(session.sessionId, {
       type: 'START_COMMAND',
       channel: 'PREVIEW',
       botId: null,
@@ -345,47 +343,6 @@ export class PreviewGateway
     const { author, chatId, sessionId } = client.data;
     if (!author || !chatId || !sessionId) return null;
     return { author, chatId, sessionId };
-  }
-
-  // Переиспользует sessionId, если для этого проекта и автора уже существует контекст превью
-  private async resolveSessionId(
-    authorId: string,
-    projectId: string,
-    rawSessionId: unknown,
-  ): Promise<string> {
-    if (typeof rawSessionId === 'string') {
-      const candidate = rawSessionId.trim();
-      if (candidate.length > 0 && candidate.length <= MAX_SESSION_ID_LENGTH) {
-        const candidateChatId = `preview:${projectId}:${candidate}`;
-        const parsed = parsePreviewChatId(candidateChatId);
-        if (parsed && parsed.projectId === projectId && parsed.sessionId === candidate) {
-          const existing = await this.prisma.client.dialogContext.findFirst({
-            where: {
-              botId: null,
-              chatId: candidateChatId,
-              userId: `author:${authorId}`,
-              channel: 'PREVIEW',
-            },
-            select: { id: true },
-          });
-          if (existing) return candidate;
-        }
-      }
-    }
-    return randomUUID();
-  }
-
-  private async enqueueEvent(client: PreviewSocket, event: ChatEvent): Promise<boolean> {
-    const jobId = `preview-${client.data.sessionId}-${randomUUID()}`;
-    try {
-      await this.eventQueue.enqueue(event, jobId);
-      return true;
-    } catch (error) {
-      this.logger.error(
-        `Ошибка постановки события превью ${jobId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return false;
-    }
   }
 
   // Откладываем разрыв соединения, чтобы клиент успел получить ответ ack с ошибкой

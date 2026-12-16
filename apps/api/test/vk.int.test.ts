@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Scenario } from '@chatbot/model';
-import { createRedisConnection } from '@chatbot/queue';
+import { createRedisConnection, type OutboundQueue } from '@chatbot/queue';
 import { SecretVault, tokenAad } from '@chatbot/vault';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -11,6 +11,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/configure-app';
+import { OUTBOUND_QUEUE } from '../src/queue/queue.module';
 import { createIsolatedTestDb, type IsolatedTestDb } from './test-db';
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://127.0.0.1:56379';
@@ -419,5 +420,23 @@ describe('VK: подключение, публикация, Callback API и Long
     longPollQueue.push(messageNew('lp-2', 'после отключения', { secret: undefined }));
     await new Promise((r) => setTimeout(r, 800));
     expect(await jobKeys()).toHaveLength(1);
+  });
+
+  it('исходящая доставка через OutboundQueue отправляет messages.send на VK API', async () => {
+    const { botId } = await publishedCallbackBot();
+    const outboundQueue = app.get<OutboundQueue>(OUTBOUND_QUEUE);
+
+    await outboundQueue.enqueue({
+      channel: 'VK',
+      botId,
+      chatId: 'vk:2000000001',
+      messages: [{ kind: 'text', text: 'Ответ из OutboundQueue' }],
+    });
+
+    await waitFor(async () => apiCalls.some((c) => c.method === 'messages.send'));
+    const sent = apiCalls.find((c) => c.method === 'messages.send');
+    expect(sent?.params.get('peer_id')).toBe('2000000001');
+    expect(sent?.params.get('message')).toBe('Ответ из OutboundQueue');
+    expect(sent?.params.get('access_token')).toBe(TOKEN_1);
   });
 });

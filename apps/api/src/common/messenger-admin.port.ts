@@ -1,5 +1,12 @@
-import type { MessengerType, VkConnectionMode } from '@chatbot/model';
+import {
+  parseVkStoredConfig,
+  type MessengerType,
+  type VkConnectionMode,
+  type VkStoredConfig,
+} from '@chatbot/model';
 import { Inject, Injectable, Optional } from '@nestjs/common';
+
+export { parseVkStoredConfig, type VkStoredConfig };
 
 // Параметры подключения к мессенджеру (используются для VK; для Telegram не обязательны)
 export interface MessengerConnectConfig {
@@ -14,38 +21,6 @@ export interface VerifiedMessengerInfo {
   username?: string;
   groupId?: number;
   groupName?: string;
-}
-
-// Метаданные подключения VK, хранимые в MessengerConnection.config
-export interface VkStoredConfig {
-  groupId: number;
-  mode: VkConnectionMode;
-  confirmationCode?: string;
-  secretCipher?: string;
-  secretMask?: string;
-}
-
-// Разбирает JSON-конфигурацию подключения VK из БД
-export function parseVkStoredConfig(raw: unknown): VkStoredConfig | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  if (typeof obj.groupId !== 'number' || !Number.isInteger(obj.groupId) || obj.groupId <= 0) {
-    return null;
-  }
-  const mode: VkConnectionMode = obj.mode === 'LONG_POLL' ? 'LONG_POLL' : 'CALLBACK';
-  return {
-    groupId: obj.groupId,
-    mode,
-    ...(typeof obj.confirmationCode === 'string' && obj.confirmationCode.length > 0
-      ? { confirmationCode: obj.confirmationCode }
-      : {}),
-    ...(typeof obj.secretCipher === 'string' && obj.secretCipher.length > 0
-      ? { secretCipher: obj.secretCipher }
-      : {}),
-    ...(typeof obj.secretMask === 'string' && obj.secretMask.length > 0
-      ? { secretMask: obj.secretMask }
-      : {}),
-  };
 }
 
 // Конвертирует сохранённую конфигурацию VK в MessengerConnectConfig (без секрета)

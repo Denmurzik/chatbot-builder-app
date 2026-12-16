@@ -2,14 +2,17 @@ import 'reflect-metadata';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../src/app.module';
+import { ChannelRepository } from '../src/channel-base/channel.repository';
 import { ImportExportController } from '../src/import-export/import-export.controller';
 import { ImportExportService } from '../src/import-export/import-export.service';
+import { PreviewChannelAdapter } from '../src/preview/preview-channel.adapter';
 import { PreviewGateway } from '../src/preview/preview.gateway';
-import { PreviewSubscriber } from '../src/preview/preview-subscriber';
 import { ProjectController } from '../src/projects/project.controller';
 import { ScenarioEditor } from '../src/projects/scenario-editor';
 import { PublicationController } from '../src/publication/publication.controller';
+import { TelegramChannelAdapter } from '../src/telegram/telegram-channel.adapter';
 import { ScenarioValidator } from '../src/validation/scenario-validator';
+import { VkChannelAdapter } from '../src/vk/vk-channel.adapter';
 import { createIsolatedTestDb, type IsolatedTestDb } from './test-db';
 
 describe('Каркас модулей API (skeleton)', () => {
@@ -51,7 +54,10 @@ describe('Каркас модулей API (skeleton)', () => {
     expect(moduleRef.get(ImportExportController)).toBeInstanceOf(ImportExportController);
     expect(moduleRef.get(ImportExportService)).toBeInstanceOf(ImportExportService);
     expect(moduleRef.get(PreviewGateway)).toBeInstanceOf(PreviewGateway);
-    expect(moduleRef.get(PreviewSubscriber)).toBeInstanceOf(PreviewSubscriber);
+    expect(moduleRef.get(PreviewChannelAdapter)).toBeInstanceOf(PreviewChannelAdapter);
+    expect(moduleRef.get(TelegramChannelAdapter)).toBeInstanceOf(TelegramChannelAdapter);
+    expect(moduleRef.get(VkChannelAdapter)).toBeInstanceOf(VkChannelAdapter);
+    expect(moduleRef.get(ChannelRepository)).toBeInstanceOf(ChannelRepository);
     expect(moduleRef.get(ProjectController)).toBeInstanceOf(ProjectController);
     expect(moduleRef.get(ScenarioEditor)).toBeInstanceOf(ScenarioEditor);
   });

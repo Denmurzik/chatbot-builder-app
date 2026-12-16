@@ -1,9 +1,10 @@
-import { Prisma, type MessengerType } from '@chatbot/db';
+import { Prisma } from '@chatbot/db';
 import {
   emptyScenario,
   type EnvVarInput,
   type EnvVarView,
   type EnvironmentVariable,
+  type MessengerType,
   type Scenario,
 } from '@chatbot/model';
 import { SecretVault, tokenAad } from '@chatbot/vault';
@@ -151,7 +152,9 @@ export class ProjectService {
       id: project.id,
       name: project.name,
       scenario: sanitizeScenarioForClient(project.scenario as unknown as Scenario),
-      environment: this.environments.toView(project.environment as unknown as EnvironmentVariable[]),
+      environment: this.environments.toView(
+        project.environment as unknown as EnvironmentVariable[],
+      ),
       updatedAt: project.updatedAt,
     };
   }

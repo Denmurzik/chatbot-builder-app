@@ -33,7 +33,7 @@ const validScenario: Scenario = {
 
 interface Call {
   token: string;
-  method: 'setWebhook' | 'deleteWebhook' | 'answerCallbackQuery';
+  method: 'setWebhook' | 'deleteWebhook' | 'answerCallbackQuery' | 'sendMessage';
   args: unknown[];
 }
 
@@ -69,6 +69,9 @@ describe('Публикация и переопубликация (интегра
       },
       answerCallbackQuery: async (...args: unknown[]) => {
         calls.push({ token, method: 'answerCallbackQuery', args });
+      },
+      sendMessage: async (...args: unknown[]) => {
+        calls.push({ token, method: 'sendMessage', args });
       },
     }),
   };
